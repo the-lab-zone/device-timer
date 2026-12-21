@@ -1,0 +1,71 @@
+name: Prepare release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Stable version tag matching the manifest (for example v0.1.0)'
+        required: true
+        type: string
+      create_draft:
+        description: 'Create a GitHub draft release after all checks pass'
+        required: true
+        default: false
+        type: boolean
+permissions:
+  contents: read
+concurrency:
+  group: device-timer-release
+  cancel-in-progress: false
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require main
+        run: test "$GITHUB_REF" = "refs/heads/main"
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - name: Validate tag and version metadata
+        env:
+          TAG: ${{ inputs.tag }}
+        run: python scripts/package_release.py --check-version --tag "$TAG"
+  validate:
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+  draft:
+    needs: [preflight, validate]
+    if: ${{ inputs.create_draft }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: device-timer-test-package
+          path: dist
+      - name: Verify archive and ensure tag does not exist
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          (cd dist && sha256sum --check device_timer.zip.sha256)
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG"; then
+            echo "Tag already exists" >&2
+            exit 1
+          else
+            status=$?
+            if [ "$status" -ne 2 ]; then
+              echo "Unable to verify tag existence" >&2
+              exit "$status"
+            fi
+          fi
+      - name: Create draft release for checked commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release create "$TAG" dist/device_timer.zip dist/device_timer.zip.sha256 \
+            --target "$GITHUB_SHA" --draft --title "$TAG" --generate-notes

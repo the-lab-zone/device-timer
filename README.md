@@ -7,6 +7,7 @@ Local, one-shot timers for Home Assistant lights and switches. Schedule an on or
 - [Product requirements](docs/product-requirements.md)
 - [Architecture](docs/architecture.md)
 - [Delivery plan](docs/delivery-plan.md)
+- [Compatibility, release, installation and rollback](docs/release.md)
 
 ## Test installation (not production)
 
@@ -55,7 +56,7 @@ After the implementation PRs are merged and a test release is validated, add `th
 
 ## Development
 
-Run `python -m unittest discover -s tests -v` for the pure Python tests. Run `python -m pytest tests_ha -v --asyncio-mode=auto` with `pytest-homeassistant-custom-component==0.13.375` (HA 2026.10.4, Python 3.14) using the [upstream HA 2026.10.4 constraints](https://raw.githubusercontent.com/home-assistant/core/2026.10.4/homeassistant/package_constraints.txt) to test HA integration. HA 2026.12 is the target for isolated validation; do not assume compatibility until tests pass there.
+Run `python -m unittest discover -s tests -v` for the pure Python tests. Run `python -m pytest tests_ha -v --asyncio-mode=auto` with `pytest-homeassistant-custom-component==0.13.375` (HA 2026.10.4, Python 3.14) using the [upstream HA 2026.10.4 constraints](https://raw.githubusercontent.com/home-assistant/core/2026.10.4/homeassistant/package_constraints.txt) to test HA integration. CI also installs the verified release archive in official HA 2026.10.4 and 2026.12.2 containers to test integration behavior and cold restart. See [compatibility and release engineering](docs/release.md) for the test scope, manual release workflow and rollback procedure. Check the matrix results for the intended commit before deployment.
 
 For the frontend, run `npm ci`, `npm run check`, `npm test`, and `npm run build` inside `frontend/`. Run `bash tests/smoke.sh` with a working Chromium or Chrome installation to exercise card controls with a mocked HA connection. The generated JS is checked in to support HACS and manual installation. Verify dashboard interactions in a real HA instance before release.
 
