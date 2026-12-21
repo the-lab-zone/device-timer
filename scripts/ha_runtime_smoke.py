@@ -91,12 +91,13 @@ def synthetic_switches(hass):
 
 async def prepare(hass, events, config: Path):
     # Config-flow creation after the HTTP server starts exercises dynamic resource registration.
-    flow = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
-    assert flow["type"] == FlowResultType.FORM, flow
-    created = await hass.config_entries.flow.async_configure(flow["flow_id"], user_input={})
+    created = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
     assert created["type"] == FlowResultType.CREATE_ENTRY, created
     entry = created["result"]
     await hass.async_block_till_done()
+    duplicate = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    assert duplicate["type"] == FlowResultType.ABORT, duplicate
+    assert hass.config_entries.async_entries(DOMAIN) == [entry]
     assert entry.state is ConfigEntryState.LOADED, entry.state
     await assert_static_card(config)
     admin = await hass.auth.async_create_user("CI admin", group_ids=[GROUP_ID_ADMIN])

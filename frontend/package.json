@@ -1,11 +1,11 @@
 {
   "name": "device-timer-frontend",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Device Timer Lovelace card",
   "scripts": {
     "check": "tsc --noEmit",
     "test": "node --test src/utils.test.ts",
-    "build": "esbuild src/device-timer-card.ts --bundle --format=esm --target=es2022 --minify --legal-comments=inline --outfile=../custom_components/device_timer/www/device-timer-card.js"
+    "build": "esbuild src/device-timer-card.ts --bundle --format=esm --target=es2022 --minify --legal-comments=inline --outfile=../custom_components/device_timer/www/device-timer-card.js && node -e \"require('node:fs').copyFileSync('../custom_components/device_timer/www/device-timer-card.js', '../device-timer-card.js')\""
   },
   "license": "Apache-2.0",
   "type": "module",

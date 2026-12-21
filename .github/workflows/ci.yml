@@ -41,7 +41,7 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: bash tests/smoke.sh
-      - run: git diff --exit-code -- ../custom_components/device_timer/www/device-timer-card.js
+      - run: git diff --exit-code -- ../custom_components/device_timer/www/device-timer-card.js ../device-timer-card.js
   package:
     needs: [core, home-assistant, frontend]
     runs-on: ubuntu-24.04

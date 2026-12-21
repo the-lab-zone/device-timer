@@ -2,7 +2,7 @@
 
 Local, one-shot timers for Home Assistant lights and switches. Schedule an on or off action, without creating a timer helper for each entity.
 
-**Status:** development; not yet released. Do not use this software as a safety timer.
+**Status:** early release; validate with non-critical devices before production use. Do not use this software as a safety timer.
 
 - [Product requirements](docs/product-requirements.md)
 - [Architecture](docs/architecture.md)
@@ -27,10 +27,10 @@ An expired timer missed during restart is skipped. The integration does not bloc
 
 ## Dashboard
 
-Add a module resource in **Settings > Dashboards > Resources** (advanced mode) or the corresponding YAML resource list:
+Add a module resource in **Settings > Dashboards > ⋮ > Resources** (advanced mode) or the corresponding YAML resource list:
 
 ```yaml
-url: /device_timer/device-timer-card.js?v=0.1.0
+url: /device_timer/device-timer-card.js?v=0.1.1
 type: module
 ```
 
@@ -50,14 +50,18 @@ compact: true
 
 For a global card with a restricted set of devices, set `entities: [switch.test_socket, light.test_room]`. This is a UI filter, not an authorization boundary. Cards require an admin; all service calls are checked on the backend. The countdown uses the stored UTC deadline and the browser clock; the list refreshes every 10 seconds and after a mutation. The card supports EN and PT-BR.
 
+## Kubernetes / GitOps
+
+See [operator provisioning](docs/operator.md) for declarative installation, config entry adoption and automatic Lovelace resource registration. Do not register a second manual resource when the operator manages the card.
+
 ## HACS custom repository
 
-After the implementation PRs are merged and a test release is validated, add `the-lab-zone/device-timer` as an integration custom repository in HACS, download it, and follow the configuration steps above. HACS default-store inclusion and formal publication are not yet complete. The built card is included in the integration directory; no separate frontend dependency is required on Home Assistant.
+After reviewing the release, add `the-lab-zone/device-timer` as an integration custom repository in HACS, download it, and follow the configuration steps above. HACS default-store inclusion and formal publication are not yet complete. The built card is included in the integration directory; no separate frontend dependency is required on Home Assistant.
 
 ## Development
 
 Run `python -m unittest discover -s tests -v` for the pure Python tests. Run `python -m pytest tests_ha -v --asyncio-mode=auto` with `pytest-homeassistant-custom-component==0.13.375` (HA 2026.10.4, Python 3.14) using the [upstream HA 2026.10.4 constraints](https://raw.githubusercontent.com/home-assistant/core/2026.10.4/homeassistant/package_constraints.txt) to test HA integration. CI also installs the verified release archive in official HA 2026.10.4 and 2026.12.2 containers to test integration behavior and cold restart. See [compatibility and release engineering](docs/release.md) for the test scope, manual release workflow and rollback procedure. Check the matrix results for the intended commit before deployment.
 
-For the frontend, run `npm ci`, `npm run check`, `npm test`, and `npm run build` inside `frontend/`. Run `bash tests/smoke.sh` with a working Chromium or Chrome installation to exercise card controls with a mocked HA connection. The generated JS is checked in to support HACS and manual installation. Verify dashboard interactions in a real HA instance before release.
+For the frontend, run `npm ci`, `npm run check`, `npm test`, and `npm run build` inside `frontend/`. Run `bash tests/smoke.sh` with a working Chromium or Chrome installation to exercise card controls with a mocked HA connection. The generated JS is checked in under the integration and copied byte-for-byte to the repository root for the operator plugin resolver. The release builder rejects a missing or divergent copy. Verify dashboard interactions in a real HA instance before release.
 
 Licensed under Apache-2.0. The bundled Lit runtime license is in `custom_components/device_timer/www/THIRD_PARTY_LICENSES.txt`.

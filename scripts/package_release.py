@@ -16,6 +16,9 @@ REQUIRED = {
     INTEGRATION / "manifest.json",
     INTEGRATION / "__init__.py",
     INTEGRATION / "config_flow.py",
+    INTEGRATION / "icons.json",
+    INTEGRATION / "brand/icon.png",
+    INTEGRATION / "brand/icon@2x.png",
     INTEGRATION / "www/device-timer-card.js",
     INTEGRATION / "www/THIRD_PARTY_LICENSES.txt",
     Path("LICENSE"),
@@ -73,6 +76,14 @@ def package(root: Path, out: Path, tag: str | None = None) -> tuple[Path, Path]:
     """Create a reproducible archive and verify its exact contents and digest."""
     check_version(root, tag)
     files = distribution_files(root)
+    # The operator plugin resolver selects the single root JS file. Require it
+    # to be identical to the card shipped in the manual installation ZIP.
+    plugins = list(root.glob("*.js"))
+    plugin = root / "device-timer-card.js"
+    if plugins != [plugin] or plugin.is_symlink() or not plugin.is_file():
+        raise ValueError("Expected exactly one root JS distribution artifact")
+    if plugin.read_bytes() != (root / INTEGRATION / "www/device-timer-card.js").read_bytes():
+        raise ValueError("Operator plugin differs from the integration card")
     out.mkdir(parents=True, exist_ok=True)
     archive = out / ARCHIVE
     checksum = out / CHECKSUM
