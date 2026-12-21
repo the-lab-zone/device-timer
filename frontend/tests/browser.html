@@ -12,15 +12,15 @@ let requestsForDebug = [];
 try {
   window.confirm = () => true;
   let timers = [], requests = requestsForDebug;
-  const hass = {language:'pt-BR', user:{is_admin:true}, states:{'switch.socket':{state:'on',attributes:{friendly_name:'Tomada'}},'climate.room':{state:'on',attributes:{}}},
+  const hass = {language:'pt-BR', user:{is_admin:true}, states:{'switch.socket':{state:'on',attributes:{friendly_name:'Tomada'}},'light.room':{state:'off',attributes:{friendly_name:'Luz'}},'climate.room':{state:'on',attributes:{}}},
     async callWS(message) {
       requests.push(message);
       const data = message.service_data ?? {};
       switch(message.service) {
         case 'list': return {response:{timers:[...timers]}};
-        case 'start': timers = [{entity_id:data.entity_id, action:data.action, execute_at:new Date(Date.now()+data.duration_seconds*1000).toISOString(), revision:'test'}]; break;
-        case 'extend': timers = timers.map(t => ({...t, execute_at:new Date(Date.parse(t.execute_at)+data.duration_seconds*1000).toISOString()})); break;
-        case 'cancel': timers = []; break;
+        case 'start': timers = [...timers.filter(t=>t.entity_id!==data.entity_id), {entity_id:data.entity_id, action:data.action, execute_at:new Date(Date.now()+data.duration_seconds*1000).toISOString(), revision:'test'}]; break;
+        case 'extend': timers = timers.map(t => t.entity_id===data.entity_id ? ({...t, execute_at:new Date(Date.parse(t.execute_at)+data.duration_seconds*1000).toISOString()}) : t); break;
+        case 'cancel': timers = timers.filter(t=>t.entity_id!==data.entity_id); break;
       }
       return {context:{}};
     }};
@@ -43,10 +43,89 @@ try {
   [...card.shadowRoot.querySelectorAll('button')].find(b=>b.textContent.trim()==='Cancelar').click();
   await wait(() => !card.busy && card.shadowRoot.textContent.includes('Timers ativos (0)'), 'cancel');
   card.hass={...hass,user:{is_admin:false}}; await wait(()=>card.shadowRoot.textContent.includes('acesso de administrador'), 'admin guard');
-  const scoped=document.createElement('device-timer-card'); scoped.setConfig({entity:'switch.socket',compact:true});scoped.hass=hass;document.body.append(scoped);
-  await wait(()=>scoped.shadowRoot?.querySelector('button[type=submit]') && !scoped.shadowRoot.querySelector('button[type=submit]').disabled, 'scoped card');
+  card.remove();
+  const mount=(type,config) => {
+    const el=document.createElement(type);
+    el.setConfig(config); el.hass=hass; document.body.append(el);
+    return el;
+  };
+  const submit=el=>el.shadowRoot.querySelector('button[type=submit]');
+  const trigger=el=>el.shadowRoot.querySelector('.timer-trigger');
+  const open=async el=>{
+    trigger(el).click();
+    await wait(()=>submit(el) && trigger(el).getAttribute('aria-expanded')==='true','open timer editor');
+  };
+  const clickText=(el,text)=>[...el.shadowRoot.querySelectorAll('button')].find(b=>b.textContent.trim()===text).click();
+  const compact=mount('device-timer-card',{compact:true,entities:['switch.socket']});
+  await wait(()=>trigger(compact) && !trigger(compact).disabled,'compact global');
+  check(!submit(compact),'compact global must start collapsed');
+  check(compact.shadowRoot.querySelector('ha-card.compact'),'compact layout missing');
+  await open(compact);
+  check([...compact.shadowRoot.querySelector('select').options].some(o=>o.value==='switch.socket'),'compact target missing');
+  check(![...compact.shadowRoot.querySelector('select').options].some(o=>o.value==='light.room'),'compact allowlist ignored');
+  clickText(compact,'Fechar');
+  await wait(()=>!submit(compact),'close compact');
+  compact.remove();
+
+  const scoped=mount('device-timer-card',{entity:'switch.socket',compact:true});
+  await wait(()=>trigger(scoped) && !trigger(scoped).disabled,'legacy compact scoped');
+  check(!submit(scoped),'legacy compact scoped must start collapsed');
+  await open(scoped);
   check(scoped.shadowRoot.querySelectorAll('select').length===1,'Scoped card exposes entity selector');
-  card.remove(); scoped.remove();
+  scoped.remove();
+
+  const invalid=document.createElement('device-timer-entity-card');
+  for (const config of [{},{entity:'climate.room'},{entity:''}]) {
+    let rejected=false;
+    try { invalid.setConfig(config); } catch { rejected=true; }
+    check(rejected,'Fixed entity card accepted invalid config');
+  }
+
+  // A timer for another entity must never appear on the tile.
+  timers=[{entity_id:'light.room',action:'turn_on',execute_at:new Date(Date.now()+180000).toISOString(),revision:'other'}];
+  const tile=mount('device-timer-entity-card',{entity:'switch.socket',title:'Tomada de teste'});
+  await wait(()=>trigger(tile) && !trigger(tile).disabled,'idle fixed entity');
+  check(!submit(tile) && !tile.shadowRoot.querySelector('.countdown'),'idle tile must start collapsed and exclude other timers');
+  check(tile.shadowRoot.textContent.includes('Tomada de teste') && tile.shadowRoot.textContent.includes('Ligado'),'fixed title or state missing');
+  const requestsBeforeOpen=requests.filter(r=>r.service!=='list').length;
+  await open(tile);
+  check(tile.shadowRoot.querySelectorAll('select').length===1,'fixed tile exposes entity selector');
+  check(requests.filter(r=>r.service!=='list').length===requestsBeforeOpen,'opening tile performed mutation');
+  clickText(tile,'15 min');
+  await tile.updateComplete;
+  check(tile.shadowRoot.querySelector('input').value==='15','preset did not set duration');
+  check([...tile.shadowRoot.querySelectorAll('.presets button')].find(b=>b.textContent.trim()==='15 min').getAttribute('aria-pressed')==='true','preset selection not visible');
+  submit(tile).click();
+  await wait(()=>!tile.busy && !submit(tile) && tile.shadowRoot.querySelector('.countdown'),'start from fixed tile');
+  let call=requests.filter(r=>r.service==='start').at(-1);
+  check(call.service_data.entity_id==='switch.socket' && call.service_data.duration_seconds===900 && call.service_data.action==='turn_off' && !call.service_data.replace,'wrong fixed timer payload');
+  check(tile.shadowRoot.querySelectorAll('.timer').length===1,'fixed tile displays unrelated timer');
+  check(tile.shadowRoot.textContent.includes('Desligar em'),'scheduled action missing');
+  check(trigger(tile).getAttribute('aria-label')==='Substituir timer','replace trigger missing');
+  clickText(tile,'+5 min');
+  await wait(()=>!tile.busy && requests.filter(r=>r.service==='extend').length===2,'tile extend');
+  check(requests.filter(r=>r.service==='extend').at(-1).service_data.entity_id==='switch.socket','wrong extension target');
+  await open(tile);
+  const action=tile.shadowRoot.querySelector('select');
+  action.value='turn_on'; action.dispatchEvent(new Event('change')); await tile.updateComplete;
+  window.confirm=()=>false;
+  const count=requests.filter(r=>r.service==='start').length;
+  submit(tile).click(); await tile.updateComplete;
+  check(requests.filter(r=>r.service==='start').length===count,'replacement without confirmation');
+  window.confirm=()=>true;
+  submit(tile).click();
+  await wait(()=>!tile.busy && !submit(tile) && tile.shadowRoot.textContent.includes('Ligar em'),'tile replace');
+  call=requests.filter(r=>r.service==='start').at(-1);
+  check(call.service_data.replace===true && call.service_data.action==='turn_on','tile replace not explicit');
+  clickText(tile,'Cancelar');
+  await wait(()=>!tile.busy && !tile.shadowRoot.querySelector('.countdown'),'tile cancel');
+  check(timers.length===1 && timers[0].entity_id==='light.room','tile mutation affected other device');
+  tile.hass={...hass,states:{...hass.states,'switch.socket':{state:'unavailable',attributes:{friendly_name:'Tomada'}}}};
+  await wait(()=>trigger(tile).disabled && tile.shadowRoot.textContent.includes('Indisponível'),'unavailable fixed entity');
+  tile.hass={...hass,user:{is_admin:false}};
+  await wait(()=>tile.shadowRoot.textContent.includes('acesso de administrador') && !trigger(tile),'tile admin guard');
+  check(requests.every(r=>r.domain==='device_timer'),'card issued a direct device action');
+  tile.remove();
   result.textContent='PASS';
 } catch(error) {result.textContent='FAIL: '+error.message;}
 </script>
