@@ -23,3 +23,31 @@ jobs:
           python-version: '3.14'
       - run: pip install pytest-homeassistant-custom-component==0.13.375 --constraint https://raw.githubusercontent.com/home-assistant/core/2026.10.4/homeassistant/package_constraints.txt
       - run: python -m pytest tests_ha -v --asyncio-mode=auto
+  frontend:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+      - run: bash tests/smoke.sh
+      - run: git diff --exit-code -- ../custom_components/device_timer/www/device-timer-card.js
+  package:
+    needs: [core, home-assistant, frontend]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: zip -r device_timer.zip custom_components/device_timer LICENSE README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: device-timer-test-package
+          path: device_timer.zip
