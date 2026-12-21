@@ -22,4 +22,4 @@ jobs:
         with:
           python-version: '3.14'
       - run: pip install pytest-homeassistant-custom-component==0.13.375 --constraint https://raw.githubusercontent.com/home-assistant/core/2026.10.4/homeassistant/package_constraints.txt
-      - run: python -m pytest tests_ha -v
+      - run: python -m pytest tests_ha -v --asyncio-mode=auto
