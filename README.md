@@ -40,15 +40,26 @@ Global card:
 type: custom:device-timer-card
 ```
 
-Scoped card for a room/device (no device is turned on by adding the card):
+Compact global card (the timer controls expand only when requested; active timers stay visible):
 
 ```yaml
 type: custom:device-timer-card
-entity: switch.test_socket
 compact: true
 ```
 
-For a global card with a restricted set of devices, set `entities: [switch.test_socket, light.test_room]`. This is a UI filter, not an authorization boundary. Cards require an admin; all service calls are checked on the backend. The countdown uses the stored UTC deadline and the browser clock; the list refreshes every 10 seconds and after a mutation. The card supports EN and PT-BR.
+Optional scope: set `entities: [switch.test_socket, light.test_room]` to restrict the global card, or `entity: switch.test_socket` to bind it to a single entity. Existing scoped configurations with `compact: true` use the compact layout.
+
+Dedicated single-device tile (no entity picker; compact by default):
+
+```yaml
+type: custom:device-timer-entity-card
+entity: switch.test_socket
+title: Test socket # optional; defaults to the friendly name
+```
+
+The tile displays the current device state and a timer button. Tap the timer button to choose the on/off action and duration, then confirm with **Start timer**. An active timer displays its countdown and the extend/cancel controls. To replace it, open the timer controls again and confirm the replacement. The tile does not toggle the device immediately; keep the normal light/switch control alongside it if needed. Both card types use the same JS module; do not add another resource.
+
+The scope is a UI filter, not an authorization boundary. Cards require an admin; all service calls are checked on the backend. The countdown uses the stored UTC deadline and the browser clock; the list refreshes every 10 seconds and after a mutation. Cards support EN and PT-BR.
 
 ## Kubernetes / GitOps
 

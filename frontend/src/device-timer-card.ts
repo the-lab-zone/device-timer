@@ -18,6 +18,8 @@ const en = {
   refresh: 'Refresh', loading: 'Loading timers…', expired: 'Expired / executing',
   replaceConfirm: 'Replace the existing timer for this device?', cancelConfirm: 'Cancel this timer?',
   invalid: 'Choose an available device and a duration from 1 to 10080 minutes.',
+  newTimer: 'New timer', close: 'Close', stateOn: 'On', stateOff: 'Off', unavailable: 'Unavailable',
+  turnOnIn: 'Turn on in', turnOffIn: 'Turn off in',
 };
 const pt: typeof en = {
   title: 'Timers de dispositivos', entity: 'Dispositivo', select: 'Selecione uma luz ou interruptor', action: 'Ação',
@@ -27,12 +29,14 @@ const pt: typeof en = {
   refresh: 'Atualizar', loading: 'Carregando timers…', expired: 'Expirado / executando',
   replaceConfirm: 'Substituir o timer atual deste dispositivo?', cancelConfirm: 'Cancelar este timer?',
   invalid: 'Selecione um dispositivo disponível e uma duração de 1 a 10080 minutos.',
+  newTimer: 'Novo timer', close: 'Fechar', stateOn: 'Ligado', stateOff: 'Desligado', unavailable: 'Indisponível',
+  turnOnIn: 'Ligar em', turnOffIn: 'Desligar em',
 };
 
 class DeviceTimerCard extends LitElement {
   static properties = { hass: { attribute: false }, config: { state: true }, selected: { state: true },
     action: { state: true }, minutes: { state: true }, timers: { state: true }, busy: { state: true },
-    loadError: { state: true }, actionError: { state: true }, ready: { state: true }, now: { state: true } };
+    loadError: { state: true }, actionError: { state: true }, ready: { state: true }, now: { state: true }, editorOpen: { state: true } };
   declare hass?: Hass;
   declare config: Config;
   declare selected: string;
@@ -44,6 +48,7 @@ class DeviceTimerCard extends LitElement {
   declare actionError: string;
   declare ready: boolean;
   declare now: number;
+  declare editorOpen: boolean;
   private clock?: ReturnType<typeof setInterval>;
   private poll?: ReturnType<typeof setInterval>;
   private request = 0;
@@ -51,7 +56,7 @@ class DeviceTimerCard extends LitElement {
 
   constructor() {
     super(); this.config = {}; this.selected = ''; this.action = 'turn_off'; this.minutes = 30;
-    this.timers = []; this.busy = false; this.loadError = ''; this.actionError = ''; this.ready = false; this.now = Date.now();
+    this.timers = []; this.busy = false; this.loadError = ''; this.actionError = ''; this.ready = false; this.now = Date.now(); this.editorOpen = false;
   }
   static styles = css`
     :host { display: block; color: var(--primary-text-color); }
@@ -67,12 +72,33 @@ class DeviceTimerCard extends LitElement {
     .secondary { color: var(--secondary-text-color); font-size: .85rem; }
     .countdown { font-variant-numeric: tabular-nums; font-size: 1.2rem; font-weight: 600; }
     .error { color: var(--error-color,#d32f2f); overflow-wrap: anywhere; } .device { overflow-wrap: anywhere; min-width: 0; flex: 1; }
-    .compact { gap: 8px; padding: 12px; } button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--primary-color); }
+    button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid var(--primary-color); }
+    .compact { gap: 8px; padding: 12px; }
+    .compact header { flex-wrap: wrap; }
+    .compact h2 { font-size: 1rem; overflow-wrap: anywhere; }
+    .compact-heading { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+    .compact-heading ha-icon { color: var(--primary-color); --mdc-icon-size: 24px; flex-shrink: 0; }
+    .compact-heading ha-icon.on { color: var(--state-active-color, var(--primary-color)); }
+    .compact-heading > div { min-width: 0; }
+    .compact form, .compact .list { gap: 8px; }
+    .compact .timer { gap: 6px; padding-top: 8px; }
+    .compact .timer .actions { justify-content: flex-start; gap: 4px; }
+    .compact .timer .actions button { flex: 1 1 auto; min-height: 40px; }
+    .compact .countdown { color: var(--primary-color); font-size: 1.25rem; }
+    .compact .presets { display: grid; grid-template-columns: repeat(auto-fit,minmax(48px,1fr)); gap: 4px; }
+    .compact .presets button[aria-pressed="true"] { border-color: var(--primary-color); color: var(--primary-color); font-weight: 600; }
+    .compact .timer-trigger { display: flex; align-items: center; justify-content: center; gap: 4px; min-width: 40px; }
+    .compact .timer-trigger ha-icon { --mdc-icon-size: 18px; }
+    .editor-controls { display: grid; }
+    .compact .editor-controls { display: flex; gap: 8px; flex-wrap: wrap; }
+    .compact .editor-controls button.primary { flex: 1; }
+    .compact .refresh-icon { min-width: 40px; }
+    .compact .refresh-icon ha-icon { --mdc-icon-size: 20px; }
   `;
   setConfig(config: Config) {
-    if (config.entity && !isDevice(config.entity)) throw new Error('entity must be a light or switch');
+    if (config.entity !== undefined && (typeof config.entity !== 'string' || !isDevice(config.entity))) throw new Error('entity must be a light or switch');
     if (config.entities && (!Array.isArray(config.entities) || config.entities.some(e => typeof e !== 'string' || !isDevice(e)))) throw new Error('entities must contain light or switch IDs');
-    this.config = { ...config }; this.selected = config.entity ?? '';
+    this.config = { ...config }; this.selected = config.entity ?? ''; this.editorOpen = false;
   }
   getCardSize() { return this.config.compact ? 2 : 5; }
   connectedCallback() {
@@ -107,10 +133,10 @@ class DeviceTimerCard extends LitElement {
   }
   private describe(error: unknown) { return error && typeof error === 'object' && 'message' in error ? String(error.message) : ''; }
   private async mutate(service: string, data: Record<string, unknown>) {
-    if (!this.hass?.user?.is_admin || this.busy || !this.ready) return;
+    if (!this.hass?.user?.is_admin || this.busy || !this.ready) return false;
     this.busy = true; this.actionError = ''; this.request++;
-    try { await this.hass.callWS({ type: 'call_service', domain: 'device_timer', service, service_data: data }); }
-    catch (err) { this.actionError = `${this.t.error} ${this.describe(err)}`; }
+    try { await this.hass.callWS({ type: 'call_service', domain: 'device_timer', service, service_data: data }); return true; }
+    catch (err) { this.actionError = `${this.t.error} ${this.describe(err)}`; return false; }
     finally { await this.refresh(); this.busy = false; }
   }
   private allowed(entity: string) { return isDevice(entity) && (!this.config.entity || entity === this.config.entity) && (!this.config.entities || this.config.entities.includes(entity)); }
@@ -122,10 +148,48 @@ class DeviceTimerCard extends LitElement {
     if (!this.allowed(entity) || !this.available(entity) || !validMinutes(this.minutes)) { this.actionError = this.t.invalid; return; }
     const replace = this.timers.some(timer => timer.entity_id === entity);
     if (replace && !window.confirm(this.t.replaceConfirm)) return;
-    await this.mutate('start', { entity_id: entity, action: this.action, duration_seconds: this.minutes * 60, replace });
+    if (await this.mutate('start', { entity_id: entity, action: this.action, duration_seconds: this.minutes * 60, replace })) {
+      this.editorOpen = false;
+    }
   }
   private async cancel(timer: Timer) {
     if (window.confirm(this.t.cancelConfirm)) await this.mutate('cancel', { entity_id: timer.entity_id });
+  }
+  private get status() {
+    if (!this.config.entity) return '';
+    const state = this.hass?.states[this.config.entity]?.state;
+    return state === 'on' ? this.t.stateOn : state === 'off' ? this.t.stateOff : this.t.unavailable;
+  }
+  private renderForm(devices: string[], timers: Timer[], disabled: boolean) {
+    const t = this.t;
+    const replacing = timers.some(timer => timer.entity_id === this.selected);
+    return html`<form @submit=${this.start}>
+      ${this.config.entity ? nothing : html`<label>${t.entity}<select .value=${this.selected} @change=${(e: Event) => { this.selected = (e.target as HTMLSelectElement).value; }} ?disabled=${disabled}><option value="">${t.select}</option>${devices.map(e => html`<option value=${e}>${this.name(e)} (${e})</option>`)}</select></label>`}
+      <div class="fields"><label>${t.action}<select .value=${this.action} @change=${(e: Event) => { this.action = (e.target as HTMLSelectElement).value as Timer['action']; }} ?disabled=${disabled}><option value="turn_off">${t.off}</option><option value="turn_on">${t.on}</option></select></label>
+        <label>${t.minutes}<input type="number" min="1" max=${MAX_MINUTES} step="1" .value=${String(this.minutes)} @input=${(e: Event) => { this.minutes = Number((e.target as HTMLInputElement).value); }} ?disabled=${disabled} required></label></div>
+      <div class=${this.config.compact ? 'presets' : 'actions'}>${[5, 15, 30, 60].map(m => html`<button type="button" aria-pressed=${this.minutes === m ? 'true' : 'false'} @click=${() => { this.minutes = m; }} ?disabled=${disabled}>${m} min</button>`)}</div>
+      <div class="editor-controls">
+        ${this.config.compact ? html`<button type="button" @click=${() => { this.editorOpen = false; }} ?disabled=${this.busy}>${t.close}</button>` : nothing}
+        <button class="primary" type="submit" ?disabled=${disabled || !this.selected || !this.available(this.selected) || !validMinutes(this.minutes)}>${replacing ? t.replace : t.start}</button>
+      </div>
+    </form>`;
+  }
+  private renderTimers(timers: Timer[], disabled: boolean) {
+    const t = this.t;
+    const compact = this.config.compact;
+    if (compact && this.config.entity && !timers.length) return nothing;
+    return html`<section class="list" aria-label=${t.active}>
+      ${compact ? nothing : html`<h3>${t.active} (${timers.length})</h3>`}
+      ${this.ready && !timers.length ? html`<div class="secondary">${t.empty}</div>` : nothing}
+      ${timers.map(timer => html`<div class="timer">
+        <div class="row"><div class="device">
+          ${compact && this.config.entity ? nothing : html`<strong>${this.name(timer.entity_id)}</strong>`}
+          <div class="secondary">${compact ? (timer.action === 'turn_on' ? t.turnOnIn : t.turnOffIn) : (timer.action === 'turn_on' ? t.on : t.off)}${compact ? '' : ' · ' + new Date(timer.execute_at).toLocaleString(this.hass?.language)}</div>
+        </div><span class="countdown">${remaining(timer.execute_at, this.now)}</span></div>
+        <div class="actions"><button ?disabled=${disabled || Date.parse(timer.execute_at) <= this.now} @click=${() => this.mutate('extend', { entity_id: timer.entity_id, duration_seconds: 300 })}>+5 min</button><button ?disabled=${disabled || Date.parse(timer.execute_at) <= this.now} @click=${() => this.mutate('extend', { entity_id: timer.entity_id, duration_seconds: 900 })}>+15 min</button><button class="danger" ?disabled=${disabled} @click=${() => this.cancel(timer)}>${t.cancel}</button></div>
+        ${Date.parse(timer.execute_at) <= this.now ? html`<span class="secondary">${t.expired}</span>` : nothing}
+      </div>`)}
+    </section>`;
   }
   protected render() {
     const t = this.t;
@@ -133,23 +197,31 @@ class DeviceTimerCard extends LitElement {
     if (!this.hass.user?.is_admin) return html`<ha-card><p>${t.admin}</p></ha-card>`;
     const devices = Object.keys(this.hass.states).filter(e => this.allowed(e) && this.available(e)).sort((a, b) => this.name(a).localeCompare(this.name(b)));
     const timers = this.timers.filter(timer => this.allowed(timer.entity_id));
-    const replacing = timers.some(timer => timer.entity_id === this.selected);
     const disabled = this.busy || !this.ready;
-    return html`<ha-card class=${this.config.compact ? 'compact' : ''}>
-      <header><h2>${this.config.title ?? (this.config.entity ? this.name(this.config.entity) : t.title)}</h2><button @click=${() => this.refresh()} ?disabled=${this.busy}>${t.refresh}</button></header>
+    const title = this.config.title ?? (this.config.entity ? this.name(this.config.entity) : t.title);
+    const compact = this.config.compact;
+    const trigger = this.config.entity && timers.length ? t.replace : t.newTimer;
+    return html`<ha-card class=${compact ? 'compact' : ''}>
+      ${compact ? html`<header>
+        <div class="compact-heading"><ha-icon aria-hidden="true" class=${this.status === t.stateOn ? 'on' : ''} icon=${this.config.entity?.startsWith('light.') ? 'mdi:lightbulb-outline' : this.config.entity ? 'mdi:power-socket' : 'mdi:timer-outline'}></ha-icon>
+          <div><h2>${title}</h2>${this.config.entity ? html`<div class="secondary">${this.status}</div>` : nothing}</div></div>
+        <button class="timer-trigger" type="button" aria-label=${trigger} title=${trigger} aria-expanded=${this.editorOpen ? 'true' : 'false'} @click=${() => { this.editorOpen = !this.editorOpen; }} ?disabled=${disabled || (!!this.config.entity && !this.available(this.config.entity))}><ha-icon aria-hidden="true" icon="mdi:timer-outline"></ha-icon>${this.config.entity ? nothing : trigger}</button>
+        ${!this.config.entity || this.loadError ? html`<button class="refresh-icon" type="button" aria-label=${t.refresh} title=${t.refresh} @click=${() => this.refresh()} ?disabled=${this.busy}><ha-icon aria-hidden="true" icon="mdi:refresh"></ha-icon></button>` : nothing}
+      </header>` : html`<header><h2>${title}</h2><button @click=${() => this.refresh()} ?disabled=${this.busy}>${t.refresh}</button></header>`}
       ${this.loadError ? html`<div class="error" role="alert">${this.loadError}</div>` : !this.ready ? html`<div role="status">${t.loading}</div>` : nothing}
       ${this.actionError ? html`<div class="error" role="alert">${this.actionError}</div>` : nothing}
-      <form @submit=${this.start}>
-        ${this.config.entity ? nothing : html`<label>${t.entity}<select .value=${this.selected} @change=${(e: Event) => { this.selected = (e.target as HTMLSelectElement).value; }} ?disabled=${disabled}><option value="">${t.select}</option>${devices.map(e => html`<option value=${e}>${this.name(e)} (${e})</option>`)}</select></label>`}
-        <div class="fields"><label>${t.action}<select .value=${this.action} @change=${(e: Event) => { this.action = (e.target as HTMLSelectElement).value as Timer['action']; }} ?disabled=${disabled}><option value="turn_off">${t.off}</option><option value="turn_on">${t.on}</option></select></label>
-          <label>${t.minutes}<input type="number" min="1" max=${MAX_MINUTES} step="1" .value=${String(this.minutes)} @input=${(e: Event) => { this.minutes = Number((e.target as HTMLInputElement).value); }} ?disabled=${disabled} required></label></div>
-        <div class="actions">${[5, 15, 30, 60].map(m => html`<button type="button" @click=${() => { this.minutes = m; }} ?disabled=${disabled}>${m} min</button>`)}</div>
-        <button class="primary" type="submit" ?disabled=${disabled || !this.selected || !this.available(this.selected) || !validMinutes(this.minutes)}>${replacing ? t.replace : t.start}</button>
-      </form>
-      <section class="list"><h3>${t.active} (${timers.length})</h3>${this.ready && !timers.length ? html`<div class="secondary">${t.empty}</div>` : nothing}
-        ${timers.map(timer => html`<div class="timer"><div class="row"><div class="device"><strong>${this.name(timer.entity_id)}</strong><div class="secondary">${timer.action === 'turn_on' ? t.on : t.off} · ${new Date(timer.execute_at).toLocaleString(this.hass?.language)}</div></div><span class="countdown">${remaining(timer.execute_at, this.now)}</span></div><div class="actions"><button ?disabled=${disabled || Date.parse(timer.execute_at) <= this.now} @click=${() => this.mutate('extend', { entity_id: timer.entity_id, duration_seconds: 300 })}>+5 min</button><button ?disabled=${disabled || Date.parse(timer.execute_at) <= this.now} @click=${() => this.mutate('extend', { entity_id: timer.entity_id, duration_seconds: 900 })}>+15 min</button><button class="danger" ?disabled=${disabled} @click=${() => this.cancel(timer)}>${t.cancel}</button></div>${Date.parse(timer.execute_at) <= this.now ? html`<span class="secondary">${t.expired}</span>` : nothing}</div>`)}
-      </section></ha-card>`;
+      ${compact ? html`${this.renderTimers(timers, disabled)}${this.editorOpen ? this.renderForm(devices, timers, disabled) : nothing}` : html`${this.renderForm(devices, timers, disabled)}${this.renderTimers(timers, disabled)}`}
+    </ha-card>`;
+  }
+}
+
+// A fixed-entity tile uses the same manager, authorization and service calls.
+class DeviceTimerEntityCard extends DeviceTimerCard {
+  setConfig(config: Config) {
+    if (typeof config.entity !== 'string' || !isDevice(config.entity)) throw new Error('entity is required and must be a light or switch');
+    super.setConfig({ ...config, compact: true });
   }
 }
 
 if (!customElements.get('device-timer-card')) customElements.define('device-timer-card', DeviceTimerCard);
+if (!customElements.get('device-timer-entity-card')) customElements.define('device-timer-entity-card', DeviceTimerEntityCard);
