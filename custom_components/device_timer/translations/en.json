@@ -1,0 +1,65 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Device Timer",
+        "description": "Set up local device timers."
+      }
+    },
+    "abort": {
+      "already_configured": "Device Timer is already configured."
+    }
+  },
+  "services": {
+    "start": {
+      "name": "Start timer",
+      "description": "Schedule an on or off action for a light or switch.",
+      "fields": {
+        "entity_id": {
+          "name": "Entity",
+          "description": "Target light or switch."
+        },
+        "action": {
+          "name": "Action",
+          "description": "Select turn_on or turn_off."
+        },
+        "duration_seconds": {
+          "name": "Duration (seconds)",
+          "description": "Number of seconds."
+        },
+        "replace": {
+          "name": "Replace existing timer",
+          "description": "Explicitly replace an existing timer."
+        }
+      }
+    },
+    "cancel": {
+      "name": "Cancel timer",
+      "description": "Cancel the timer for an entity.",
+      "fields": {
+        "entity_id": {
+          "name": "Entity",
+          "description": "Target light or switch."
+        }
+      }
+    },
+    "extend": {
+      "name": "Extend timer",
+      "description": "Add seconds to an existing deadline.",
+      "fields": {
+        "entity_id": {
+          "name": "Entity",
+          "description": "Target light or switch."
+        },
+        "duration_seconds": {
+          "name": "Duration (seconds)",
+          "description": "Number of seconds."
+        }
+      }
+    },
+    "list": {
+      "name": "List timers",
+      "description": "Return all active timer records."
+    }
+  }
+}
