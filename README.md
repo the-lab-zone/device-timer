@@ -26,6 +26,6 @@ An expired timer missed during restart is skipped. The integration does not bloc
 
 ## Development
 
-Run `python -m unittest discover -s tests -v` for the pure Python tests. Run `python -m pytest tests_ha -v` with `pytest-homeassistant-custom-component==0.13.375` (HA 2026.10.4, Python 3.14) to test HA integration. HA 2026.12 is the target for isolated validation; do not assume compatibility until tests pass there.
+Run `python -m unittest discover -s tests -v` for the pure Python tests. Run `python -m pytest tests_ha -v` with `pytest-homeassistant-custom-component==0.13.375` (HA 2026.10.4, Python 3.14) using the [upstream HA 2026.10.4 constraints](https://raw.githubusercontent.com/home-assistant/core/2026.10.4/homeassistant/package_constraints.txt) to test HA integration. HA 2026.12 is the target for isolated validation; do not assume compatibility until tests pass there.
 
 Licensed under Apache-2.0.
