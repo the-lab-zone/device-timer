@@ -4,6 +4,8 @@ import asyncio
 import pytest
 import pytest_asyncio
 from homeassistant.core import Context, HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -71,3 +73,17 @@ async def test_dispatch_target_and_action(hass: HomeAssistant, configured):
         await hass.async_start()
     await dispatch(hass, Timer(str(uuid4()), "switch.test_socket", "turn_off", datetime.now(UTC)))
     assert called.is_set()
+
+
+@pytest.mark.asyncio
+async def test_zero_input_config_flow(hass: HomeAssistant):
+    result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    assert result["type"] == FlowResultType.CREATE_ENTRY
+    entry = result["result"]
+    await hass.async_block_till_done()
+    assert entry.data == {}
+    assert entry.state is ConfigEntryState.LOADED
+    duplicate = await hass.config_entries.flow.async_init(DOMAIN, context={"source": "user"})
+    assert duplicate["type"] == FlowResultType.ABORT
+    assert hass.config_entries.async_entries(DOMAIN) == [entry]
+    await hass.config_entries.async_unload(entry.entry_id)

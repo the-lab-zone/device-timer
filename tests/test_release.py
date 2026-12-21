@@ -18,6 +18,7 @@ class ReleaseTests(unittest.TestCase):
             full = self.root / path
             full.parent.mkdir(parents=True, exist_ok=True)
             full.write_text("example\n")
+        (self.root / "device-timer-card.js").write_bytes((self.root / "custom_components/device_timer/www/device-timer-card.js").read_bytes())
         self.write_json("custom_components/device_timer/manifest.json", {"domain": "device_timer", "version": "0.1.0"})
         self.write_json("frontend/package.json", {"version": "0.1.0"})
         self.write_json("frontend/package-lock.json", {"version": "0.1.0", "packages": {"": {"version": "0.1.0"}}})
@@ -63,3 +64,13 @@ class ReleaseTests(unittest.TestCase):
         self.write_json("custom_components/device_timer/manifest.json", {"domain": "device_timer", "version": "01.0.0"})
         with self.assertRaises(ValueError):
             check_version(self.root)
+
+    def test_operator_plugin_must_match(self):
+        (self.root / "device-timer-card.js").write_text("stale")
+        with self.assertRaisesRegex(ValueError, "Operator plugin differs"):
+            package(self.root, self.root / "out")
+
+    def test_operator_plugin_must_be_unambiguous(self):
+        (self.root / "unexpected.js").write_text("extra")
+        with self.assertRaisesRegex(ValueError, "exactly one root JS"):
+            package(self.root, self.root / "out")
