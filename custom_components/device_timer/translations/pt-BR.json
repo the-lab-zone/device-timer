@@ -1,0 +1,65 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Device Timer",
+        "description": "Configure timers locais para dispositivos."
+      }
+    },
+    "abort": {
+      "already_configured": "Device Timer já está configurado."
+    }
+  },
+  "services": {
+    "start": {
+      "name": "Iniciar timer",
+      "description": "Programe o acionamento ou desligamento de uma luz ou interruptor.",
+      "fields": {
+        "entity_id": {
+          "name": "Entidade",
+          "description": "Luz ou interruptor de destino."
+        },
+        "action": {
+          "name": "Ação",
+          "description": "Selecione turn_on ou turn_off."
+        },
+        "duration_seconds": {
+          "name": "Duração (segundos)",
+          "description": "Número de segundos."
+        },
+        "replace": {
+          "name": "Substituir timer existente",
+          "description": "Substitua explicitamente um timer existente."
+        }
+      }
+    },
+    "cancel": {
+      "name": "Cancelar timer",
+      "description": "Cancele o timer da entidade.",
+      "fields": {
+        "entity_id": {
+          "name": "Entidade",
+          "description": "Luz ou interruptor de destino."
+        }
+      }
+    },
+    "extend": {
+      "name": "Estender timer",
+      "description": "Adicione segundos ao prazo existente.",
+      "fields": {
+        "entity_id": {
+          "name": "Entidade",
+          "description": "Luz ou interruptor de destino."
+        },
+        "duration_seconds": {
+          "name": "Duração (segundos)",
+          "description": "Número de segundos."
+        }
+      }
+    },
+    "list": {
+      "name": "Listar timers",
+      "description": "Retorne todos os timers ativos."
+    }
+  }
+}
