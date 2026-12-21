@@ -1,0 +1,50 @@
+<!doctype html><meta charset="utf-8"><title>Device Timer browser smoke test</title>
+<pre id="result">RUNNING</pre>
+<script type="module">
+import '../../custom_components/device_timer/www/device-timer-card.js';
+const result = document.querySelector('#result');
+const check = (condition, message) => { if (!condition) throw new Error(message); };
+const wait = async (predicate) => {
+  for (let i = 0; i < 100; i++) { if (predicate()) return; await new Promise(r => setTimeout(r, 20)); }
+  throw new Error('Timed out waiting for card update');
+};
+try {
+  window.confirm = () => true;
+  let timers = [], requests = [];
+  const hass = {language:'pt-BR', user:{is_admin:true}, states:{'switch.socket':{state:'on',attributes:{friendly_name:'Tomada'}},'climate.room':{state:'on',attributes:{}}},
+    async callWS(message) {
+      requests.push(message);
+      const data = message.service_data ?? {};
+      switch(message.service) {
+        case 'list': return {response:{timers:[...timers]}};
+        case 'start': timers = [{entity_id:data.entity_id, action:data.action, execute_at:new Date(Date.now()+data.duration_seconds*1000).toISOString(), revision:'test'}]; break;
+        case 'extend': timers = timers.map(t => ({...t, execute_at:new Date(Date.parse(t.execute_at)+data.duration_seconds*1000).toISOString()})); break;
+        case 'cancel': timers = []; break;
+      }
+      return {context:{}};
+    }};
+  const card = document.createElement('device-timer-card');
+  card.setConfig({type:'custom:device-timer-card'}); card.hass=hass; document.body.append(card);
+  await wait(() => card.shadowRoot?.querySelector('button[type=submit]') && !card.shadowRoot.textContent.includes('Carregando timers'));
+  const select = card.shadowRoot.querySelector('select');
+  check([...select.options].some(o=>o.value==='switch.socket'), 'Switch missing');
+  check(![...select.options].some(o=>o.value==='climate.room'), 'Unsupported domain visible');
+  select.value='switch.socket'; select.dispatchEvent(new Event('change')); await card.updateComplete;
+  card.shadowRoot.querySelector('button[type=submit]').click();
+  await wait(() => card.shadowRoot.textContent.includes('Timers ativos (1)'));
+  check(requests.find(r=>r.service==='start').service_data.duration_seconds===1800,'Wrong duration');
+  card.shadowRoot.querySelector('button[type=submit]').click();
+  await wait(() => requests.filter(r=>r.service==='start').length===2 && !card.shadowRoot.querySelector('button[type=submit]').disabled);
+  check(requests.filter(r=>r.service==='start')[1].service_data.replace===true,'Replace not explicit');
+  [...card.shadowRoot.querySelectorAll('button')].find(b=>b.textContent.trim()==='+5 min').click();
+  await wait(() => requests.some(r=>r.service==='extend') && !card.shadowRoot.querySelector('button[type=submit]').disabled);
+  [...card.shadowRoot.querySelectorAll('button')].find(b=>b.textContent.trim()==='Cancelar').click();
+  await wait(() => card.shadowRoot.textContent.includes('Timers ativos (0)'));
+  card.hass={...hass,user:{is_admin:false}}; await wait(()=>card.shadowRoot.textContent.includes('acesso de administrador'));
+  const scoped=document.createElement('device-timer-card'); scoped.setConfig({entity:'switch.socket',compact:true});scoped.hass=hass;document.body.append(scoped);
+  await wait(()=>scoped.shadowRoot?.querySelector('button[type=submit]') && !scoped.shadowRoot.querySelector('button[type=submit]').disabled);
+  check(scoped.shadowRoot.querySelectorAll('select').length===1,'Scoped card exposes entity selector');
+  card.remove(); scoped.remove();
+  result.textContent='PASS';
+} catch(error) {result.textContent='FAIL: '+error.message;}
+</script>

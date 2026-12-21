@@ -11,8 +11,13 @@ if TYPE_CHECKING:
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    from pathlib import Path
+    from homeassistant.components.http import StaticPathConfig
     from .integration import register_services
 
+    await hass.http.async_register_static_paths([
+        StaticPathConfig("/device_timer/device-timer-card.js", str(Path(__file__).parent / "www" / "device-timer-card.js"), cache_headers=False),
+    ])
     register_services(hass)
     return True
 
