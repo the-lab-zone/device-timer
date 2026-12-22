@@ -90,7 +90,9 @@ async def test_zero_input_config_flow(hass: HomeAssistant):
 
 
 @pytest.mark.asyncio
-async def test_absolute_batch_pause_resume_history_and_permissions(hass: HomeAssistant, configured):
+async def test_absolute_batch_pause_resume_history_and_permissions(
+    hass: HomeAssistant, configured, hass_admin_user
+):
     from datetime import UTC, datetime, timedelta
     for target in ("switch.test_socket", "light.test_room"):
         hass.states.async_set(target, "on")
@@ -108,13 +110,16 @@ async def test_absolute_batch_pause_resume_history_and_permissions(hass: HomeAss
         await hass.services.async_call(DOMAIN, "start_many", {**data, "replace": True,
                   "entity_ids": ["switch.test_socket", "switch.missing"]}, blocking=True)
     assert (await hass.services.async_call(DOMAIN, "list", {}, blocking=True, return_response=True)) == response
+    # HA makes the first non-system user the owner. The admin fixture creates one first.
     user = await hass.auth.async_create_user("Batch guest")
+    assert not user.is_admin
     for service, payload, returns in (("pause", {"entity_id": "light.test_room"}, False),
                                       ("resume", {"entity_id": "light.test_room"}, False),
                                       ("start_many", data, False), ("history", {}, True)):
         with pytest.raises(Unauthorized):
             await hass.services.async_call(DOMAIN, service, payload, blocking=True,
                                            return_response=returns, context=Context(user_id=user.id))
+    assert (await hass.services.async_call(DOMAIN, "list", {}, blocking=True, return_response=True)) == response
     await hass.services.async_call(DOMAIN, "pause", {"entity_id": "light.test_room"}, blocking=True)
     paused = await hass.services.async_call(DOMAIN, "list", {}, blocking=True, return_response=True)
     assert next(t for t in paused["timers"] if t["entity_id"] == "light.test_room")["paused_seconds"] > 0
