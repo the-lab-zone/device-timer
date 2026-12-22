@@ -126,6 +126,77 @@ try {
   await wait(()=>tile.shadowRoot.textContent.includes('acesso de administrador') && !trigger(tile),'tile admin guard');
   check(requests.every(r=>r.domain==='device_timer'),'card issued a direct device action');
   tile.remove();
+
+  // Reproduce a slow/lost action response on a mobile connection. The server
+  // commits the timer and publishes its event before the WebSocket reply.
+  const subscribers=new Set();
+  let liveTimers=[], liveStarts=0, completeStart, hangList=false;
+  const liveHass={...hass, connection:{
+    async subscribeEvents(callback, type) {
+      check(type==='device_timer_event','Unexpected event subscription');
+      subscribers.add(callback);
+      return async()=>{subscribers.delete(callback);};
+    }
+  }, async callWS(message) {
+    requests.push(message);
+    if (message.service==='list') {
+      if (hangList) return new Promise(()=>{});
+      return {response:{timers:[...liveTimers]}};
+    }
+    if (message.service==='start') {
+      liveStarts++;
+      const data=message.service_data;
+      const timer={entity_id:data.entity_id,action:data.action,execute_at:new Date(Date.now()+data.duration_seconds*1000).toISOString(),revision:'live-'+liveStarts};
+      liveTimers=[timer];
+      for (const callback of subscribers) callback({data:{...timer,event:'started'}});
+      return new Promise(resolve=>{completeStart=resolve;});
+    }
+    throw new Error('Unexpected live service');
+  }};
+  const mountLive=(type,config)=>{
+    const el=document.createElement(type);
+    el.setConfig(config); el.hass=liveHass; document.body.append(el);
+    return el;
+  };
+  const liveTile=mountLive('device-timer-entity-card',{entity:'switch.socket'});
+  const liveGlobal=mountLive('device-timer-card',{compact:true});
+  await wait(()=>subscribers.size===2 && trigger(liveTile) && !trigger(liveTile).disabled && trigger(liveGlobal) && !trigger(liveGlobal).disabled,'live subscriptions');
+  await open(liveTile);
+  clickText(liveTile,'5 min');
+  await liveTile.updateComplete;
+  submit(liveTile).click();
+  await wait(()=>liveTile.shadowRoot.querySelector('.countdown') && !submit(liveTile) && liveGlobal.shadowRoot.querySelector('.countdown'),'event-driven countdown before action reply');
+  check(liveTile.busy && liveStarts===1,'Timer must render before delayed acknowledgement, without duplicate mutation');
+  // A lost post-action list response must not keep the tile blocked forever.
+  const originalTimeout=window.setTimeout;
+  window.setTimeout=(fn,ms,...args)=>originalTimeout(fn,ms===8000?100:ms,...args);
+  hangList=true;
+  completeStart({context:{}});
+  await wait(()=>!liveTile.busy && liveTile.loadError && liveTile.shadowRoot.querySelector('.refresh-icon'),'post-action list timeout');
+  check(liveTile.shadowRoot.querySelector('.countdown') && liveStarts===1,'Confirmed countdown was lost or action retried');
+  hangList=false;
+  liveTile.shadowRoot.querySelector('.refresh-icon').click();
+  await wait(()=>!liveTile.loadError && !trigger(liveTile).disabled,'retry list after timeout');
+  window.setTimeout=originalTimeout;
+
+  // External cancellation must flow to both cards without navigation.
+  const cancelled=liveTimers[0];
+  liveTimers=[];
+  for (const callback of subscribers) callback({data:{...cancelled,event:'cancelled'}});
+  await wait(()=>!liveTile.shadowRoot.querySelector('.countdown') && !liveGlobal.shadowRoot.querySelector('.countdown'),'remote cancellation');
+
+  // A lost action acknowledgement must recover by reading server state,
+  // never replaying a command that might have already committed.
+  window.setTimeout=(fn,ms,...args)=>originalTimeout(fn,ms===15000?100:ms,...args);
+  await open(liveTile);
+  submit(liveTile).click();
+  await wait(()=>!liveTile.busy && liveTile.actionError && liveTile.shadowRoot.querySelector('.countdown') && !trigger(liveTile).disabled,'action acknowledgement timeout');
+  check(liveStarts===2 && !submit(liveTile),'Lost acknowledgement must not replay start');
+  window.setTimeout=originalTimeout;
+  liveTile.hass={...liveHass,user:{is_admin:false}};
+  await wait(()=>subscribers.size===1 && liveTile.shadowRoot.textContent.includes('acesso de administrador'),'unsubscribe after admin loss');
+  liveTile.remove(); liveGlobal.remove();
+  await wait(()=>subscribers.size===0,'unsubscribe on removal');
   result.textContent='PASS';
 } catch(error) {result.textContent='FAIL: '+error.message;}
 </script>

@@ -1,11 +1,16 @@
 import { LitElement, css, html, nothing } from 'lit';
-import { isDevice, remaining, validMinutes, MAX_MINUTES } from './utils.ts';
+import { isDevice, remaining, validMinutes, MAX_MINUTES, LIST_TIMEOUT_MS, ACTION_TIMEOUT_MS, RequestTimeout, withTimeout } from './utils.ts';
 
 type State = { state: string; attributes: { friendly_name?: string } };
+type TimerEvent = { data: { entity_id: string } };
+type TimerConnection = {
+  subscribeEvents<T>(callback: (event: T) => void, eventType: string): Promise<() => Promise<void>>;
+};
 type Hass = {
   states: Record<string, State>;
   language: string;
   user?: { is_admin: boolean };
+  connection?: TimerConnection;
   callWS<T>(message: Record<string, unknown>): Promise<T>;
 };
 type Timer = { entity_id: string; action: 'turn_on' | 'turn_off'; execute_at: string; revision: string };
@@ -20,6 +25,7 @@ const en = {
   invalid: 'Choose an available device and a duration from 1 to 10080 minutes.',
   newTimer: 'New timer', close: 'Close', stateOn: 'On', stateOff: 'Off', unavailable: 'Unavailable',
   turnOnIn: 'Turn on in', turnOffIn: 'Turn off in',
+  timeout: 'Request timed out.', uncertain: 'No action confirmation received. Check active timers before trying again.',
 };
 const pt: typeof en = {
   title: 'Timers de dispositivos', entity: 'Dispositivo', select: 'Selecione uma luz ou interruptor', action: 'Ação',
@@ -31,6 +37,7 @@ const pt: typeof en = {
   invalid: 'Selecione um dispositivo disponível e uma duração de 1 a 10080 minutos.',
   newTimer: 'Novo timer', close: 'Fechar', stateOn: 'Ligado', stateOff: 'Desligado', unavailable: 'Indisponível',
   turnOnIn: 'Ligar em', turnOffIn: 'Desligar em',
+  timeout: 'A solicitação excedeu o tempo limite.', uncertain: 'Não foi recebida confirmação da ação. Confira os timers ativos antes de tentar novamente.',
 };
 
 class DeviceTimerCard extends LitElement {
@@ -53,6 +60,10 @@ class DeviceTimerCard extends LitElement {
   private poll?: ReturnType<typeof setInterval>;
   private request = 0;
   private loadedUser?: boolean;
+  private loadedConnection?: TimerConnection;
+  private subscription = 0;
+  private unsubscribe?: () => Promise<void>;
+  private pendingStart?: { entity: string; action: Timer['action']; previousRevision?: string };
 
   constructor() {
     super(); this.config = {}; this.selected = ''; this.action = 'turn_off'; this.minutes = 30;
@@ -104,39 +115,74 @@ class DeviceTimerCard extends LitElement {
   connectedCallback() {
     super.connectedCallback();
     this.clock = setInterval(() => { this.now = Date.now(); }, 1000);
-    this.poll = setInterval(() => { if (!this.busy) void this.refresh(); }, 10000);
-    if (this.hass?.user?.is_admin) void this.refresh();
+    // Reads must continue, even while a mutation acknowledgement is pending.
+    this.poll = setInterval(() => { void this.refresh(); }, 10000);
+    this.syncConnection();
   }
   disconnectedCallback() {
     clearInterval(this.clock); clearInterval(this.poll); this.request++; this.loadedUser = undefined;
+    this.loadedConnection = undefined; this.stopListening();
     super.disconnectedCallback();
   }
-  protected updated() {
+  protected updated() { this.syncConnection(); }
+  private syncConnection() {
+    if (!this.isConnected) return;
     const admin = this.hass?.user?.is_admin;
-    if (admin === this.loadedUser) return;
-    this.loadedUser = admin;
-    if (admin) void this.refresh();
-    else { this.request++; this.timers = []; this.ready = false; }
+    const connection = this.hass?.connection;
+    if (admin === this.loadedUser && connection === this.loadedConnection) return;
+    this.stopListening(); this.request++;
+    this.loadedUser = admin; this.loadedConnection = connection;
+    this.timers = []; this.ready = false;
+    if (!admin) return;
+    if (connection) this.listen(connection);
+    void this.refresh();
+  }
+  private listen(connection: TimerConnection) {
+    const subscription = ++this.subscription;
+    // Events are invalidation hints. Always read authoritative server state;
+    // the 10-second poll remains a fallback for lost events or subscriptions.
+    void connection.subscribeEvents<TimerEvent>(event => {
+      if (subscription === this.subscription && this.isConnected && this.hass?.user?.is_admin &&
+          this.allowed(event.data.entity_id)) void this.refresh();
+    }, 'device_timer_event').then(unsubscribe => {
+      if (subscription !== this.subscription) void unsubscribe().catch(() => {});
+      else this.unsubscribe = unsubscribe;
+    }).catch(() => { /* Polling works if the subscription is unavailable. */ });
+  }
+  private stopListening() {
+    this.subscription++;
+    if (this.unsubscribe) void this.unsubscribe().catch(() => {});
+    this.unsubscribe = undefined;
   }
   private get t() { return this.hass?.language.toLowerCase().startsWith('pt') ? pt : en; }
   private async refresh() {
     if (!this.hass?.user?.is_admin || !this.isConnected) return;
     const seq = ++this.request;
     try {
-      const result = await this.hass.callWS<{ response: { timers: Timer[] } }>({ type: 'call_service', domain: 'device_timer', service: 'list', return_response: true });
+      const result = await withTimeout(this.hass.callWS<{ response: { timers: Timer[] } }>({ type: 'call_service', domain: 'device_timer', service: 'list', return_response: true }), LIST_TIMEOUT_MS);
       if (seq !== this.request) return;
       this.timers = result.response.timers; this.loadError = ''; this.ready = true;
+      // Collapse a pending start when an authoritative read sees a new timer.
+      // This does not acknowledge our mutation: an independent actor may have
+      // created it. A missing action response still gets an uncertainty error.
+      const pending = this.pendingStart;
+      if (pending && this.timers.some(timer => timer.entity_id === pending.entity &&
+          timer.action === pending.action && timer.revision !== pending.previousRevision)) this.editorOpen = false;
     } catch (err) {
       if (seq !== this.request) return;
-      this.loadError = `${this.t.failed} ${this.describe(err)}`; this.ready = false;
+      this.loadError = `${this.t.failed} ${err instanceof RequestTimeout ? this.t.timeout : this.describe(err)}`; this.ready = false;
     }
   }
   private describe(error: unknown) { return error && typeof error === 'object' && 'message' in error ? String(error.message) : ''; }
   private async mutate(service: string, data: Record<string, unknown>) {
     if (!this.hass?.user?.is_admin || this.busy || !this.ready) return false;
     this.busy = true; this.actionError = ''; this.request++;
-    try { await this.hass.callWS({ type: 'call_service', domain: 'device_timer', service, service_data: data }); return true; }
-    catch (err) { this.actionError = `${this.t.error} ${this.describe(err)}`; return false; }
+    try {
+      await withTimeout(this.hass.callWS({ type: 'call_service', domain: 'device_timer', service, service_data: data }), ACTION_TIMEOUT_MS);
+      if (service === 'start') this.editorOpen = false;
+      return true;
+    }
+    catch (err) { this.actionError = err instanceof RequestTimeout ? this.t.uncertain : `${this.t.error} ${this.describe(err)}`; return false; }
     finally { await this.refresh(); this.busy = false; }
   }
   private allowed(entity: string) { return isDevice(entity) && (!this.config.entity || entity === this.config.entity) && (!this.config.entities || this.config.entities.includes(entity)); }
@@ -144,13 +190,15 @@ class DeviceTimerCard extends LitElement {
   private available(entity: string) { const state = this.hass?.states[entity]?.state; return Boolean(state && state !== 'unavailable' && state !== 'unknown'); }
   private async start(event: Event) {
     event.preventDefault();
+    if (this.busy || !this.ready) return;
     const entity = this.selected;
     if (!this.allowed(entity) || !this.available(entity) || !validMinutes(this.minutes)) { this.actionError = this.t.invalid; return; }
-    const replace = this.timers.some(timer => timer.entity_id === entity);
+    const existing = this.timers.find(timer => timer.entity_id === entity);
+    const replace = !!existing;
     if (replace && !window.confirm(this.t.replaceConfirm)) return;
-    if (await this.mutate('start', { entity_id: entity, action: this.action, duration_seconds: this.minutes * 60, replace })) {
-      this.editorOpen = false;
-    }
+    this.pendingStart = { entity, action: this.action, previousRevision: existing?.revision };
+    try { await this.mutate('start', { entity_id: entity, action: this.action, duration_seconds: this.minutes * 60, replace }); }
+    finally { this.pendingStart = undefined; }
   }
   private async cancel(timer: Timer) {
     if (window.confirm(this.t.cancelConfirm)) await this.mutate('cancel', { entity_id: timer.entity_id });
