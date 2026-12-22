@@ -160,7 +160,7 @@ try {
   };
   const liveTile=mountLive('device-timer-entity-card',{entity:'switch.socket'});
   const liveGlobal=mountLive('device-timer-card',{compact:true});
-  await wait(()=>subscribers.size===2 && trigger(liveTile) && !trigger(liveTile).disabled && trigger(liveGlobal) && !trigger(liveGlobal).disabled,'live subscriptions');
+  await wait(()=>subscribers.size===1 && trigger(liveTile) && !trigger(liveTile).disabled && trigger(liveGlobal) && !trigger(liveGlobal).disabled,'shared live subscription');
   await open(liveTile);
   clickText(liveTile,'5 min');
   await liveTile.updateComplete;
@@ -197,6 +197,74 @@ try {
   await wait(()=>subscribers.size===1 && liveTile.shadowRoot.textContent.includes('acesso de administrador'),'unsubscribe after admin loss');
   liveTile.remove(); liveGlobal.remove();
   await wait(()=>subscribers.size===0,'unsubscribe on removal');
+
+  // v0.2: the card picker exposes both card types and the editor emits valid
+  // Lovelace configurations without making any service calls.
+  check(window.customCards.some(c=>c.type==='device-timer-card') && window.customCards.some(c=>c.type==='device-timer-entity-card'),'card picker entries missing');
+  const entityClass=customElements.get('device-timer-entity-card');
+  check(entityClass.getStubConfig(hass,['climate.room','switch.socket']).entity==='switch.socket','stub must select a supported entity');
+  const editor=entityClass.getConfigElement();
+  editor.hass=hass;
+  editor.setConfig({type:'custom:device-timer-entity-card',entity:'switch.socket',custom_property:'preserve'});
+  let edited, editCount=0;
+  const beforeEditorCalls=requests.length;
+  editor.addEventListener('config-changed',e=>{edited=e.detail.config;editCount++;});
+  document.body.append(editor);
+  await wait(()=>editor.shadowRoot.querySelector('.entity-select'),'visual editor');
+  const change=(el,selector,value)=>{
+    const input=el.shadowRoot.querySelector(selector);
+    if(typeof value==='boolean') input.checked=value; else input.value=value;
+    input.dispatchEvent(new Event('change'));
+  };
+  check([...editor.shadowRoot.querySelector('.entity-select').options].every(o=>o.value!=='climate.room'),'unsupported entity in editor');
+  change(editor,'.toggle-option',true); await editor.updateComplete;
+  check(edited.show_toggle===true && edited.custom_property==='preserve','toggle editor or extra config lost');
+  change(editor,'.default-minutes','7'); await editor.updateComplete;
+  change(editor,'.default-action','turn_on'); await editor.updateComplete;
+  change(editor,'.start-presets','2, 7, 20'); await editor.updateComplete;
+  change(editor,'.extension-presets','3, 10'); await editor.updateComplete;
+  change(editor,'.card-title','My socket'); await editor.updateComplete;
+  check(edited.default_minutes===7 && edited.default_action==='turn_on' && edited.title==='My socket' && edited.presets.join(',')==='2,7,20' && edited.extend_presets.join(',')==='3,10','editor values not serialized');
+  const previousEditCount=editCount;
+  change(editor,'.start-presets','0, 5'); await editor.updateComplete;
+  check(editCount===previousEditCount && editor.shadowRoot.querySelector('.error'),'invalid presets emitted');
+  check(requests.length===beforeEditorCalls,'editor requested a service');
+  editor.remove();
+
+  const globalEditor=customElements.get('device-timer-card').getConfigElement();
+  globalEditor.hass=hass;
+  globalEditor.setConfig({type:'custom:device-timer-card'});
+  let globalConfig;
+  globalEditor.addEventListener('config-changed',e=>{globalConfig=e.detail.config;});
+  document.body.append(globalEditor);
+  await wait(()=>globalEditor.shadowRoot.querySelector('select'),'global editor');
+  change(globalEditor,'select','list'); await globalEditor.updateComplete;
+  check(Array.isArray(globalConfig.entities) && globalConfig.entities.length===0,'empty selection must be restrictive');
+  const firstEntity=globalEditor.shadowRoot.querySelector('.choices input');
+  firstEntity.checked=true; firstEntity.dispatchEvent(new Event('change')); await globalEditor.updateComplete;
+  check(globalConfig.entities.length===1,'selected device not persisted');
+  globalEditor.remove();
+
+  // Explicit toggle is a normal device action and must not cancel/replace the
+  // timer or appear on legacy cards.
+  timers=[{entity_id:'switch.socket',action:'turn_off',execute_at:new Date(Date.now()+180000).toISOString(),revision:'active'}];
+  const legacy=mount('device-timer-entity-card',{entity:'switch.socket'});
+  const configurable=mount('device-timer-entity-card',edited);
+  await wait(()=>trigger(configurable) && !trigger(configurable).disabled && configurable.shadowRoot.querySelector('.countdown'),'configured tile');
+  check(!legacy.shadowRoot.querySelector('.power-toggle'),'legacy tile gained a device toggle');
+  const activeRevision=timers[0].revision;
+  configurable.shadowRoot.querySelector('.power-toggle').click();
+  await wait(()=>requests.some(r=>r.domain==='switch'&&r.service==='turn_off')&&!configurable.toggleBusy,'explicit device turn off');
+  check(timers.length===1 && timers[0].revision===activeRevision && configurable.shadowRoot.querySelector('.countdown'),'power toggle modified a timer');
+  configurable.hass={...hass,states:{...hass.states,'switch.socket':{state:'off',attributes:{friendly_name:'Tomada'}}}};
+  await wait(()=>configurable.shadowRoot.querySelector('.power-toggle').getAttribute('aria-pressed')==='false','actual HA power state');
+  await open(configurable);
+  check(configurable.shadowRoot.querySelector('input').value==='7' && configurable.shadowRoot.querySelector('select').value==='turn_on','configured defaults ignored');
+  check([...configurable.shadowRoot.querySelectorAll('.presets button')].map(b=>b.textContent.trim()).join(',')==='2 min,7 min,20 min','custom start presets missing');
+  check([...configurable.shadowRoot.querySelectorAll('.timer .actions button')].some(b=>b.textContent.trim()==='+3 min'),'custom extension preset missing');
+  configurable.hass={...hass,states:{...hass.states,'switch.socket':{state:'unavailable',attributes:{}}}};
+  await wait(()=>configurable.shadowRoot.querySelector('.power-toggle').disabled,'unavailable toggle guard');
+  configurable.remove(); legacy.remove();
   result.textContent='PASS';
 } catch(error) {result.textContent='FAIL: '+error.message;}
 </script>

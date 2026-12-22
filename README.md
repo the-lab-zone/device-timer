@@ -30,7 +30,7 @@ An expired timer missed during restart is skipped. The integration does not bloc
 Add a module resource in **Settings > Dashboards > ⋮ > Resources** (advanced mode) or the corresponding YAML resource list:
 
 ```yaml
-url: /device_timer/device-timer-card.js?v=0.1.3
+url: /device_timer/device-timer-card.js?v=0.2.0
 type: module
 ```
 
@@ -57,9 +57,31 @@ entity: switch.test_socket
 title: Test socket # optional; defaults to the friendly name
 ```
 
-The tile displays the current device state and a timer button. Tap the timer button to choose the on/off action and duration, then confirm with **Start timer**. An active timer displays its countdown and the extend/cancel controls. To replace it, open the timer controls again and confirm the replacement. The tile does not toggle the device immediately; keep the normal light/switch control alongside it if needed. Both card types use the same JS module; do not add another resource.
+The tile displays the current device state and a timer button. Tap the timer button to choose the on/off action and duration, then confirm with **Start timer**. An active timer displays its countdown and the extend/cancel controls. To replace it, open the timer controls again and confirm the replacement. The timer button only opens the timer editor. Enable the optional power control to turn the fixed entity on or off directly. The power control calls the normal HA device action and does not create, cancel, replace or delay a timer. Manual changes and automations remain independent of the scheduled action. Both card types use the same JS module; do not add another resource.
 
-The scope is a UI filter, not an authorization boundary. Cards require an admin; all service calls are checked on the backend. The countdown uses the stored UTC deadline and the browser clock. Cards refresh the authoritative list when a timer event arrives, after a mutation, and every 10 seconds as a fallback. WebSocket list and action requests have timeouts of 8 and 15 seconds respectively. If the action response is lost, check the active timers before retrying; the card never repeats a mutation automatically. Cards support EN and PT-BR.
+The card picker lists **Device Timer** and **Device Timer Entity**. Both have a visual editor. For example, a fixed-entity card with customized controls:
+
+```yaml
+type: custom:device-timer-entity-card
+entity: light.test_room
+show_toggle: true
+default_action: turn_off
+default_minutes: 15
+presets: [5, 15, 45, 120]
+extend_presets: [5, 30]
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `show_toggle` | `false` | Show a separate power button for an allowed fixed entity. New entity cards added from the picker opt in. Existing YAML is unchanged. |
+| `default_action` | `turn_off` | Initial timer action: `turn_on` or `turn_off`. |
+| `default_minutes` | `30` | Initial duration, 1–10080 whole minutes. |
+| `presets` | `[5, 15, 30, 60]` | Start duration buttons. Up to 8 unique whole minutes, 1–10080. Set `[]` to hide. |
+| `extend_presets` | `[5, 15]` | Additional duration buttons, same bounds. Set `[]` to hide. |
+
+The optional power button is disabled for unknown or unavailable states and reflects the actual HA state; it does not optimistically change the state. Device Timer is generic and does not infer critical equipment or interpret installation-specific labels. Use the existing `entity` or `entities` card options to select suitable devices. These are presentation filters, not authorization controls.
+
+The scope is a UI filter, not an authorization boundary. Cards require an admin; all service calls are checked on the backend. The countdown uses the stored UTC deadline and the browser clock. Cards on the same authenticated HA connection share one authoritative list, event subscription, clock and 10-second fallback poll. The store coalesces concurrent reads and refreshes after an event or mutation, rejects stale snapshots, and stops listening when the last card leaves. Mutations on the same entity are blocked while a command is in flight; independent entities remain independent. WebSocket list and action requests have timeouts of 8 and 15 seconds respectively. If the action response is lost, check the active timers before retrying; the card never repeats a mutation automatically. Cards support EN and PT-BR.
 
 ## Kubernetes / GitOps
 

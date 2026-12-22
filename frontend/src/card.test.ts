@@ -61,12 +61,14 @@ test('server timer event updates a pending start and another card; lost replies 
   const global = card('device-timer-card', { compact: true });
   try {
     await flush();
-    assert.equal(subscribers.size, 2);
+    assert.equal(subscribers.size, 1);
+    assert.ok(calls.filter(service => service === 'list').length <= 2, 'One shared initial list plus subscription reconciliation');
     assert.equal(tile.ready, true);
     tile.editorOpen = true;
     const start = tile.start(new Event('submit'));
     await flush();
     assert.equal(tile.busy, true);
+    assert.equal(global.locked.has('switch.socket'), true);
     assert.equal(tile.editorOpen, false);
     assert.deepEqual(tile.timers, timers);
     assert.deepEqual(global.timers, timers);
@@ -119,9 +121,50 @@ test('server timer event updates a pending start and another card; lost replies 
     assert.equal(subscribers.size, 1);
     assert.deepEqual(tile.timers, []);
   } finally {
-    tile.stopListening();
-    global.stopListening();
+    tile.releaseStore();
+    global.releaseStore();
     await flush();
   }
   assert.equal(subscribers.size, 0);
+});
+
+test('optional power control is independent of active timers and respects device state and admin access', async () => {
+  const calls: any[] = [];
+  const timers = [{ entity_id: 'switch.socket', action: 'turn_off', execute_at: '2027-01-01T00:00:00Z', revision: 'active' }];
+  const hass = {
+    language: 'en', user: { is_admin: true },
+    states: { 'switch.socket': { state: 'on', attributes: {} } },
+    async callWS(msg: any) { calls.push(msg); return msg.service === 'list' ? { response: { timers } } : {}; },
+  };
+  const card: any = new (customElements.get('device-timer-entity-card')!)();
+  Object.defineProperty(card, 'isConnected', { value: true });
+  card.hass = hass;
+  card.setConfig({ entity: 'switch.socket' });
+  card.syncConnection();
+  try {
+    await flush();
+    await card.toggleDevice();
+    assert.equal(calls.filter(c => c.domain === 'switch').length, 0);
+    card.setConfig({ entity: 'switch.socket', show_toggle: true, default_minutes: 7, default_action: 'turn_on', presets: [7, 20] });
+    assert.equal(card.minutes, 7);
+    assert.equal(card.action, 'turn_on');
+    card.minutes = 20;
+    card.editorOpen = true;
+    card.setConfig({ entity: 'switch.socket', show_toggle: true, default_minutes: 7, default_action: 'turn_on', presets: [7, 20] });
+    assert.equal(card.minutes, 20);
+    assert.equal(card.editorOpen, true);
+    await card.toggleDevice();
+    assert.deepEqual(calls.at(-1), { type: 'call_service', domain: 'switch', service: 'turn_off', service_data: { entity_id: 'switch.socket' } });
+    assert.deepEqual(card.timers, timers);
+    assert.equal(calls.filter(c => c.domain === 'device_timer' && c.service !== 'list').length, 0);
+    card.hass = { ...hass, states: { 'switch.socket': { state: 'off', attributes: {} } } };
+    await card.toggleDevice();
+    assert.equal(calls.at(-1).service, 'turn_on');
+    card.hass = { ...hass, states: { 'switch.socket': { state: 'unavailable', attributes: {} } } };
+    await card.toggleDevice();
+    card.hass = { ...hass, user: { is_admin: false } };
+    await card.toggleDevice();
+    assert.equal(calls.filter(c => c.domain === 'switch').length, 2);
+    assert.deepEqual(card.timers, timers);
+  } finally { card.releaseStore(); }
 });
