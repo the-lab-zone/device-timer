@@ -1,4 +1,23 @@
 export const MAX_MINUTES = 10080;
+export const LIST_TIMEOUT_MS = 8000;
+export const ACTION_TIMEOUT_MS = 15000;
+
+export class RequestTimeout extends Error {}
+
+// Do not retry a mutation: a lost response does not mean the server failed.
+export async function withTimeout<T>(request: Promise<T>, ms: number): Promise<T> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      request,
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new RequestTimeout('Request timed out')), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 export function isDevice(entity: string): boolean {
   return /^(light|switch)\.[a-z0-9_]+$(?![\s\S])/.test(entity);

@@ -59,7 +59,7 @@ title: Test socket # optional; defaults to the friendly name
 
 The tile displays the current device state and a timer button. Tap the timer button to choose the on/off action and duration, then confirm with **Start timer**. An active timer displays its countdown and the extend/cancel controls. To replace it, open the timer controls again and confirm the replacement. The tile does not toggle the device immediately; keep the normal light/switch control alongside it if needed. Both card types use the same JS module; do not add another resource.
 
-The scope is a UI filter, not an authorization boundary. Cards require an admin; all service calls are checked on the backend. The countdown uses the stored UTC deadline and the browser clock; the list refreshes every 10 seconds and after a mutation. Cards support EN and PT-BR.
+The scope is a UI filter, not an authorization boundary. Cards require an admin; all service calls are checked on the backend. The countdown uses the stored UTC deadline and the browser clock. Cards refresh the authoritative list when a timer event arrives, after a mutation, and every 10 seconds as a fallback. WebSocket list and action requests have timeouts of 8 and 15 seconds respectively. If the action response is lost, check the active timers before retrying; the card never repeats a mutation automatically. Cards support EN and PT-BR.
 
 ## Kubernetes / GitOps
 
