@@ -16,6 +16,7 @@ REQUIRED = {
     INTEGRATION / "manifest.json",
     INTEGRATION / "__init__.py",
     INTEGRATION / "config_flow.py",
+    INTEGRATION / "history.py",
     INTEGRATION / "icons.json",
     INTEGRATION / "brand/icon.png",
     INTEGRATION / "brand/icon@2x.png",

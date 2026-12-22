@@ -114,3 +114,32 @@ test('a timer mutation locks only its entity across the store', async () => {
     assert.equal(snapshot.locked.size, 0);
   } finally { detach(); }
 });
+
+test('batch locks every selected entity atomically, and history is fetched only on request', async () => {
+  const pending = deferred<unknown>();
+  const requests: string[] = [];
+  const hass: Hass = {states:{},language:'en',user:{is_admin:true},
+    async callWS<T>(msg: Record<string, unknown>) {
+      requests.push(String(msg.service));
+      if (msg.service === 'list') return {response:{timers:[]}} as T;
+      if (msg.service === 'history') return {response:{entries:[]}} as T;
+      return pending.promise as Promise<T>;
+    }};
+  const store = getTimerStore(hass);
+  let snapshot!: Snapshot;
+  const detach=store.attach(s=>snapshot=s);
+  try {
+    await flush();
+    assert.ok(!requests.includes('history'));
+    const batch=store.mutate('start_many',{entity_ids:['light.room','switch.socket']},()=>{});
+    assert.deepEqual([...snapshot.locked].sort(), ['light.room','switch.socket']);
+    assert.equal(await store.mutate('pause',{entity_id:'switch.socket'},()=>{}),false);
+    assert.equal(await store.mutate('start_many',{entity_ids:['light.other','light.room']},()=>{}),false);
+    assert.ok(!snapshot.locked.has('light.other'));
+    pending.resolve({});
+    assert.equal(await batch,true);
+    assert.equal(snapshot.locked.size,0);
+    assert.deepEqual(await store.history(),[]);
+    assert.equal(requests.filter(s=>s==='history').length,1);
+  } finally { detach(); }
+});

@@ -11,8 +11,9 @@
   "issue_tracker": "https://github.com/the-lab-zone/device-timer/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "dependencies": [
-    "http"
+    "http",
+    "persistent_notification"
   ]
 }

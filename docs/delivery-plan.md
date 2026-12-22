@@ -12,6 +12,13 @@ Each change uses a reviewable PR. Merge from the bottom up. Keep tests with the 
 
 Add the visual card editor and picker entries, opt-in fixed-entity power control, configurable defaults and presets, and a shared frontend timer store. Keep backend timer services and scheduling behavior unchanged. Validate the existing cards, card configuration, simultaneous card updates, reconnects, timeout recovery, admin guard and independent manual power control.
 
+## v0.3.0
+
+- Add offset-aware absolute deadlines, persistent pause/resume and atomic multi-entity start.
+- Add manager multi-selection and area expansion constrained by the existing `entities` allowlist; empty list stays restrictive.
+- Add bounded, persistent terminal-result history and opt-in local notifications. Keep the live registry independent of history availability.
+- Cover legacy registry import, stale callbacks, batch rollback, paused restart, UTC bounds, scope, history and permissions. Validate desktop/mobile and the isolated HA runtime matrix before release.
+
 ## Release gate
 
 - Unit tests and Home Assistant integration tests pass.

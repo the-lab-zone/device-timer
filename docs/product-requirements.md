@@ -29,17 +29,28 @@ A Home Assistant user can schedule a one-shot on/off action for an existing ligh
 - Share timer queries, event subscription and clock per authenticated frontend connection. Release the shared state when the last card disconnects.
 - No installation-specific entity IDs or critical-device classifications in the integration.
 
+## v0.3.0 — Advanced one-shot timers
+
+| ID | Requirement | Acceptance criterion |
+|---|---|---|
+| R13 | Absolute time | Accept exactly one duration or offset-aware timestamp within the next 7 days. Convert local card input to UTC. Reject past, invalid and ambiguous input without an explicit offset at the API. |
+| R14 | Pause/resume | Persist positive remaining whole seconds; no callback is armed while paused, including after restart. Resume creates a new UTC deadline. Extend and cancel also work while paused. |
+| R15 | Multiple devices and areas | Start one independent timer per distinct selected light/switch in a single atomic batch, with a shared deadline. Fail the entire batch on conflicts or invalid targets. Require explicit replacement. Area selection expands to an explicit list of available, scoped entities before submission. |
+| R16 | Result history | Persist up to 200 newest terminal outcomes with occurrence time and reason, separate from the live registry. Admin-only query and scoped card view; history failure must not change the scheduling outcome. |
+| R17 | Notifications | Optional per-timer local persistent HA notification for completed/failed/skipped; no new destination or service configurable by the timer. Existing lifecycle events remain available for user-defined notification automations. |
+| R18 | Scope | Preserve `entities`: omitted means all supported entities, empty means none. In both manager modes it constrains selectors, area expansion, active/paused list, and history. A fixed entity can further restrict the scope. No new authorization semantics. |
+
 ## Product rules
 
 - Scheduled actions do not hold or override a device state. Manual and automated changes do not cancel a timer or prevent it from executing.
-- A timer that expires while Home Assistant is down is skipped, including an on timer. Users can see skipped lifecycle events in automations and logs; durable history is not in the MVP.
+- A timer that expires while Home Assistant is down is skipped, including an on timer. Users can see skipped lifecycle events in automations, logs and the v0.3.0 history. Paused timers do not expire during downtime.
 - A scheduled action is not a safety mechanism. Do not use timers for critical equipment or loads that must not be energized unexpectedly.
 - A timer is bound to its entity ID and, when available, its entity registry identity. If an entity is renamed, removed, unavailable or replaced, fail rather than redirect the action.
 - Timer mutations and dispatch are serialized. Once dispatch has started, cancellation cannot undo it.
 
 ## Out of scope
 
-Pause/resume, recurrence, absolute-time input, durable execution history, arbitrary timer services, groups/areas, voice integration, and non-admin UI remain outside the MVP. Timers do not override manual control or other automations. Installation-specific critical-device policies remain outside this generic integration.
+Recurrence, arbitrarily selected HA services, dynamic area/group targets, voice integration, and non-admin UI remain outside v0.3.0. Timers do not override manual control or other automations. Installation-specific critical-device policies remain outside this generic integration.
 
 ## Open decisions
 

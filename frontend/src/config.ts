@@ -8,15 +8,20 @@ export type TimerConnection = {
 export type Hass = {
   states: Record<string, State>;
   language: string;
+  entities?: Record<string, { area_id?: string | null; device_id?: string | null }>;
+  devices?: Record<string, { area_id?: string | null }>;
+  areas?: Record<string, { name: string }>;
   user?: { id?: string; is_admin: boolean };
   connection?: TimerConnection;
   callWS<T>(message: Record<string, unknown>): Promise<T>;
 };
-export type Timer = { entity_id: string; action: Action; execute_at: string; revision: string };
+export type Timer = { entity_id: string; action: Action; execute_at: string; revision: string; paused_seconds?: number; notify?: boolean };
+export type HistoryEntry = Timer & { event: 'completed' | 'cancelled' | 'failed' | 'skipped'; occurred_at: string; reason?: string };
 export type Config = {
   type?: string; entity?: string; entities?: string[]; title?: string; compact?: boolean;
   show_toggle?: boolean; default_minutes?: number; default_action?: Action;
   presets?: number[]; extend_presets?: number[];
+  show_history?: boolean; notify_on_completion?: boolean;
 };
 
 export const DEFAULT_MINUTES = 30;
@@ -34,7 +39,7 @@ export function validateConfig(config: Config, fixed = false): Config {
   if (!config || typeof config !== 'object') throw new Error('Card configuration is required');
   if ((fixed || config.entity !== undefined) && (typeof config.entity !== 'string' || !isDevice(config.entity))) throw new Error('entity must be a light or switch');
   if (config.entities !== undefined && (!Array.isArray(config.entities) || config.entities.some(e => typeof e !== 'string' || !isDevice(e)))) throw new Error('entities must contain light or switch IDs');
-  for (const key of ['compact', 'show_toggle'] as const) {
+  for (const key of ['compact', 'show_toggle', 'show_history', 'notify_on_completion'] as const) {
     if (config[key] !== undefined && typeof config[key] !== 'boolean') throw new Error(key + ' must be a boolean');
   }
   if (config.title !== undefined && typeof config.title !== 'string') throw new Error('title must be a string');
@@ -68,4 +73,17 @@ export function parsePresets(input: string): number[] | undefined {
   if (parts.some(part => !/^\d+$/.test(part))) return undefined;
   const values = parts.map(Number);
   return validPresets(values) ? values : undefined;
+}
+
+// Entity area overrides its device area. Only caller-supplied, permitted
+// device IDs are grouped; an area selection never expands the card scope.
+export function areaGroups(hass: Hass | undefined, devices: string[]): { id: string; name: string; entities: string[] }[] {
+  const groups = new Map<string, string[]>();
+  for (const id of devices) {
+    const entry = hass?.entities?.[id];
+    const area = entry?.area_id || (entry?.device_id ? hass?.devices?.[entry.device_id]?.area_id : undefined);
+    if (area && hass?.areas?.[area]) groups.set(area, [...(groups.get(area) ?? []), id]);
+  }
+  return [...groups].map(([id, entities]) => ({ id, name: hass!.areas![id].name, entities }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }

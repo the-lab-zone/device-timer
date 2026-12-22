@@ -172,3 +172,115 @@ class ManagerTests(unittest.IsolatedAsyncioTestCase):
             await self.manager.start(f"light.room_{i}", "turn_off", 10)
         with self.assertRaises(TimerError):
             await self.manager.start("light.extra", "turn_off", 10)
+
+    async def test_absolute_deadline_and_bounds(self):
+        deadline = self.clock.now + timedelta(seconds=30)
+        timer = await self.manager.start("light.room", "turn_off", execute_at=deadline)
+        self.assertEqual(timer.execute_at, deadline)
+        for bad in (self.clock.now, self.clock.now.replace(tzinfo=None),
+                    self.clock.now + timedelta(seconds=MAX_DURATION + 1)):
+            with self.assertRaises(TimerError):
+                await self.manager.start("switch.socket", "turn_on", execute_at=bad)
+        for args in ({"seconds": 10, "execute_at": deadline}, {}):
+            with self.assertRaises(TimerError):
+                await self.manager.start("switch.socket", "turn_on", **args)
+        await self.clock.advance(30)
+        self.assertEqual(self.dispatched, [timer])
+
+    async def test_pause_persists_across_restart_and_stale_callback_is_inert(self):
+        original = await self.manager.start("light.room", "turn_off", 30, notify=True, user_id="actor")
+        stale = self.clock.jobs[-1][1]
+        await self.clock.advance(7)
+        paused = await self.manager.pause(original.entity_id)
+        self.assertEqual(paused.paused_seconds, 23)
+        self.assertNotEqual(paused.revision, original.revision)
+        self.assertTrue(paused.notify)
+        await stale()
+        await self.manager.close()
+        await self.clock.advance(100)
+        self.manager = self.new_manager()
+        await self.manager.open()
+        self.assertEqual(await self.manager.list(), [paused])
+        self.assertEqual(self.dispatched, [])
+        with self.assertRaises(TimerError):
+            await self.manager.pause(original.entity_id)
+        extended = await self.manager.extend(original.entity_id, 12)
+        self.assertEqual(extended.paused_seconds, 35)
+        resumed = await self.manager.resume(original.entity_id)
+        self.assertIsNone(resumed.paused_seconds)
+        self.assertEqual(resumed.execute_at, self.clock.now + timedelta(seconds=35))
+        self.assertEqual(resumed.user_id, "actor")
+        self.assertTrue(resumed.notify)
+        with self.assertRaises(TimerError):
+            await self.manager.resume(original.entity_id)
+        await self.clock.advance(34)
+        self.assertEqual(self.dispatched, [])
+        await self.clock.advance(1)
+        self.assertEqual(self.dispatched, [resumed])
+
+    async def test_batch_atomicity_and_same_deadline(self):
+        old = await self.manager.start("light.room", "turn_on", 10)
+        targets = {"light.room": None, "switch.socket": "identity"}
+        with self.assertRaises(TimerError):
+            await self.manager.start_many(targets, "turn_off", 20)
+        self.assertEqual(await self.manager.list(), [old])
+        self.storage.error = OSError("disk full")
+        with self.assertRaises(OSError):
+            await self.manager.start_many(targets, "turn_off", 20, replace_existing=True)
+        self.assertEqual(await self.manager.list(), [old])
+        self.storage.error = None
+        new = await self.manager.start_many(targets, "turn_off", 20, replace_existing=True, notify=True)
+        self.assertEqual(len(new), 2)
+        self.assertEqual(new[0].execute_at, new[1].execute_at)
+        self.assertEqual(new[1].registry_id, "identity")
+        await self.clock.advance(10)
+        self.assertEqual(self.dispatched, [])
+        await self.clock.advance(10)
+        self.assertEqual(self.dispatched, new)
+
+    async def test_pause_save_failure_leaves_original_armed(self):
+        old = await self.manager.start("light.room", "turn_off", 10)
+        self.storage.error = OSError("disk full")
+        with self.assertRaises(OSError):
+            await self.manager.pause(old.entity_id)
+        self.storage.error = None
+        await self.clock.advance(10)
+        self.assertEqual(self.dispatched, [old])
+
+    async def test_paused_cancel_and_max_duration(self):
+        record = await self.manager.start("light.room", "turn_off", MAX_DURATION)
+        paused = await self.manager.pause(record.entity_id)
+        with self.assertRaises(TimerError):
+            await self.manager.extend(record.entity_id, 1)
+        await self.manager.cancel(record.entity_id)
+        await self.clock.advance(MAX_DURATION + 1)
+        self.assertEqual(self.dispatched, [])
+        self.assertEqual(await self.manager.list(), [])
+
+    async def test_batch_limit_and_invalid_target_do_not_partially_commit(self):
+        for i in range(MAX_TIMERS - 1):
+            await self.manager.start(f"light.room_{i}", "turn_off", 30)
+        before = await self.manager.list()
+        with self.assertRaises(TimerError):
+            await self.manager.start_many({"switch.a": None, "switch.b": None}, "turn_on", 10)
+        with self.assertRaises(TimerError):
+            await self.manager.start_many({"switch.a": None, "climate.b": None}, "turn_on", 10)
+        self.assertEqual(await self.manager.list(), before)
+
+    async def test_observer_failure_does_not_prevent_dispatch_or_lifecycle_event(self):
+        await self.manager.close()
+        async def observe(event, timer, reason):
+            if event == "completed":
+                raise OSError("history disk failure")
+        async def dispatch(timer):
+            self.dispatched.append(timer)
+        self.manager = TimerManager(self.storage, self.clock, dispatch,
+                                    lambda event, timer, reason: self.events.append((event, timer, reason)),
+                                    lambda: self.clock.now, observe)
+        await self.manager.open()
+        record = await self.manager.start("light.room", "turn_off", 1)
+        with self.assertLogs("custom_components.device_timer.manager", level="ERROR"):
+            await self.clock.advance(1)
+        self.assertEqual(self.dispatched, [record])
+        self.assertIn(("completed", record, None), self.events)
+        self.assertEqual(await self.manager.list(), [])

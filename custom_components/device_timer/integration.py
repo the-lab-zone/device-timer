@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime
+from dataclasses import dataclass
 import logging
 from pathlib import Path
 
@@ -14,6 +15,7 @@ try:
 except ImportError:
     import voluptuous as vol
 
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Context, HomeAssistant, ServiceCall, SupportsResponse
@@ -22,7 +24,8 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_point_in_utc_time
 from homeassistant.helpers.service import async_register_admin_service
 
-from .manager import MAX_DURATION, Timer, TimerError, TimerManager, validate_entity
+from .manager import MAX_DURATION, MAX_TIMERS, Timer, TimerError, TimerManager, validate_entity
+from .history import HistoryStore, TERMINAL_EVENTS
 from .storage import JsonStorage
 
 DOMAIN = "device_timer"
@@ -46,11 +49,45 @@ def entity(value):
     return value
 
 
-START = vol.Schema({ENTITY: entity, vol.Required("action"): vol.In(["turn_on", "turn_off"]),
-                    DURATION: duration, vol.Optional("replace", default=False): bool})
+def absolute_time(value):
+    if not isinstance(value, str):
+        raise vol.Invalid("execute_at must be an ISO-8601 timestamp with timezone")
+    try:
+        value = datetime.fromisoformat(value)
+        if value.utcoffset() is None:
+            raise ValueError("Missing offset")
+        return value
+    except ValueError as exc:
+        raise vol.Invalid("execute_at must be an ISO-8601 timestamp with timezone") from exc
+
+
+def entities(value):
+    if not isinstance(value, list) or not 1 <= len(value) <= MAX_TIMERS:
+        raise vol.Invalid("Select between 1 and 100 distinct entities")
+    result = [entity(item) for item in value]
+    if len(set(result)) != len(result):
+        raise vol.Invalid("Duplicate entity IDs")
+    return result
+
+
+START_FIELDS = {
+    vol.Required("action"): vol.In(["turn_on", "turn_off"]),
+    vol.Optional("duration_seconds"): duration,
+    vol.Optional("execute_at"): absolute_time,
+    vol.Optional("replace", default=False): bool,
+    vol.Optional("notify", default=False): bool,
+}
+START = vol.Schema({ENTITY: entity, **START_FIELDS})
+START_MANY = vol.Schema({vol.Required("entity_ids"): entities, **START_FIELDS})
 CANCEL = vol.Schema({ENTITY: entity})
 EXTEND = vol.Schema({ENTITY: entity, DURATION: duration})
 LIST = vol.Schema({})
+
+
+@dataclass
+class Runtime:
+    manager: TimerManager
+    history: HistoryStore
 
 
 class HomeAssistantScheduler:
@@ -66,6 +103,10 @@ class HomeAssistantScheduler:
 
 def registry_path(hass: HomeAssistant, entry: ConfigEntry) -> Path:
     return Path(hass.config.path(f"device_timer.{entry.entry_id}.json"))
+
+
+def history_path(hass: HomeAssistant, entry: ConfigEntry) -> Path:
+    return Path(hass.config.path(f"device_timer_history.{entry.entry_id}.json"))
 
 
 def check_target(hass: HomeAssistant, entity_id: str) -> str | None:
@@ -108,14 +149,36 @@ async def setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if DOMAIN in hass.data:
         raise ConfigEntryNotReady("Device Timer supports one active config entry")
     storage = JsonStorage(registry_path(hass, entry), hass.async_add_executor_job)
+    history = HistoryStore(history_path(hass, entry), hass.async_add_executor_job)
+
+    async def observe(event: str, timer: Timer, reason: str | None) -> None:
+        if event not in TERMINAL_EVENTS:
+            return
+        try:
+            await history.record(event, timer, reason)
+        except (OSError, TimerError):
+            _LOGGER.exception("Cannot record timer history")
+        if timer.notify and event in ("completed", "failed", "skipped"):
+            # Local HA notification, never an arbitrary service or a remote target.
+            detail = f"{timer.entity_id}: {timer.action} — {event}"
+            if reason:
+                detail += f" ({reason})"
+            elif event == "completed":
+                detail += " (Home Assistant accepted the service call; physical state is not confirmed.)"
+            persistent_notification.async_create(
+                hass, detail, title="Device Timer",
+                notification_id=f"device_timer_{timer.entity_id.replace('.', '_')}",
+            )
+
     manager = TimerManager(storage, HomeAssistantScheduler(hass),
                            lambda timer: dispatch(hass, timer),
-                           lambda event, timer, reason: publish(hass, event, timer, reason))
+                           lambda event, timer, reason: publish(hass, event, timer, reason),
+                           observe=observe)
     try:
         await manager.open()
     except (OSError, TimerError) as exc:
         raise ConfigEntryNotReady("Cannot load the timer registry; inspect the config volume") from exc
-    hass.data[DOMAIN] = manager
+    hass.data[DOMAIN] = Runtime(manager, history)
 
     async def on_stop(_event) -> None:
         await manager.close()
@@ -125,28 +188,38 @@ async def setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    manager = hass.data.get(DOMAIN)
-    if manager is not None:
-        await manager.close()
+    runtime = hass.data.get(DOMAIN)
+    if runtime is not None:
+        await runtime.manager.close()
         hass.data.pop(DOMAIN, None)
     return True
 
 
 def register_services(hass: HomeAssistant) -> None:
-    def get_manager() -> TimerManager:
+    def get_runtime() -> Runtime:
         if DOMAIN not in hass.data:
             raise HomeAssistantError("Configure the Device Timer integration first")
         return hass.data[DOMAIN]
 
-    async def start(call: ServiceCall) -> None:
+    def get_manager() -> TimerManager:
+        return get_runtime().manager
+
+    async def start_targets(call: ServiceCall, ids: list[str]) -> None:
         try:
             data = call.data
-            registry_id = check_target(hass, data["entity_id"])
-            await get_manager().start(data["entity_id"], data["action"], data["duration_seconds"],
-                                      replace_existing=data["replace"], user_id=call.context.user_id,
-                                      registry_id=registry_id)
+            targets = {entity_id: check_target(hass, entity_id) for entity_id in ids}
+            await get_manager().start_many(targets, data["action"], data.get("duration_seconds"),
+                                           execute_at=data.get("execute_at"),
+                                           replace_existing=data["replace"], user_id=call.context.user_id,
+                                           notify=data["notify"])
         except (OSError, TimerError) as exc:
             raise HomeAssistantError(str(exc)) from exc
+
+    async def start(call: ServiceCall) -> None:
+        await start_targets(call, [call.data["entity_id"]])
+
+    async def start_many(call: ServiceCall) -> None:
+        await start_targets(call, call.data["entity_ids"])
 
     async def cancel(call: ServiceCall) -> None:
         try:
@@ -160,12 +233,35 @@ def register_services(hass: HomeAssistant) -> None:
         except (OSError, TimerError) as exc:
             raise HomeAssistantError(str(exc)) from exc
 
+    async def pause(call: ServiceCall) -> None:
+        try:
+            await get_manager().pause(call.data["entity_id"])
+        except (OSError, TimerError) as exc:
+            raise HomeAssistantError(str(exc)) from exc
+
+    async def resume(call: ServiceCall) -> None:
+        try:
+            await get_manager().resume(call.data["entity_id"])
+        except (OSError, TimerError) as exc:
+            raise HomeAssistantError(str(exc)) from exc
+
+    async def list_history(_call: ServiceCall) -> dict:
+        try:
+            return {"entries": await get_runtime().history.list()}
+        except (OSError, TimerError) as exc:
+            raise HomeAssistantError(str(exc)) from exc
+
     async def list_timers(_call: ServiceCall) -> dict:
         try:
             return {"timers": [timer.public() for timer in await get_manager().list()]}
         except TimerError as exc:
             raise HomeAssistantError(str(exc)) from exc
 
-    for name, handler, schema in (("start", start, START), ("cancel", cancel, CANCEL), ("extend", extend, EXTEND)):
+    for name, handler, schema in (
+        ("start", start, START), ("start_many", start_many, START_MANY),
+        ("cancel", cancel, CANCEL), ("extend", extend, EXTEND),
+        ("pause", pause, CANCEL), ("resume", resume, CANCEL),
+    ):
         async_register_admin_service(hass, DOMAIN, name, handler, schema)
     async_register_admin_service(hass, DOMAIN, "list", list_timers, LIST, supports_response=SupportsResponse.ONLY)
+    async_register_admin_service(hass, DOMAIN, "history", list_history, LIST, supports_response=SupportsResponse.ONLY)

@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from importlib.metadata import version
+from datetime import UTC, datetime, timedelta
 import json
 import logging
 from pathlib import Path
@@ -124,14 +125,21 @@ async def prepare(hass, events, config: Path):
     await call(hass, "start", {"entity_id": "switch.future", "action": "turn_off", "duration_seconds": 300, "replace": True})
     await call(hass, "start", {"entity_id": "switch.cancelled", "action": "turn_off", "duration_seconds": 60})
     await call(hass, "cancel", {"entity_id": "switch.cancelled"})
-    # Reload config entry, then save one future and one soon-missed timer for cold restart.
+    history = (await call(hass, "history", response=True))["entries"]
+    assert {item["event"] for item in history} >= {"completed", "cancelled"}
+    # Absolute and batch services, with a paused timer that survives cold restart.
+    await call(hass, "start_many", {"entity_ids": ["switch.future", "switch.cancelled"],
+                                    "action": "turn_off", "execute_at": (datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+                                    "replace": True})
+    await call(hass, "pause", {"entity_id": "switch.cancelled"})
+    # Reload config entry, then save one future, one paused and one missed timer.
     snapshot = await timers(hass)
-    assert len(snapshot) == 1
+    assert len(snapshot) == 2
     assert await hass.config_entries.async_reload(entry.entry_id)
     assert await timers(hass) == snapshot
     await call(hass, "start", {"entity_id": "switch.missed", "action": "turn_on", "duration_seconds": 20})
     snapshot = await timers(hass)
-    assert len(snapshot) == 2
+    assert len(snapshot) == 3
     (config.parent / "expected.json").write_text(json.dumps(snapshot))
     assert await hass.config_entries.async_unload(entry.entry_id)
     print("Prepare passed: install, card route, permissions, dispatch, mutations and reload", flush=True)
@@ -144,15 +152,21 @@ async def restore(hass, events, config: Path):
     await assert_static_card(config)
     calls, _ = synthetic_switches(hass)
     actual = await timers(hass)
-    assert actual == [item for item in expected if item["entity_id"] == "switch.future"], actual
+    assert actual == [item for item in expected if item["entity_id"] != "switch.missed"], actual
     assert any(e["event"] == "skipped" and e["entity_id"] == "switch.missed" and e["reason"] == "missed_deadline" for e in events), events
     assert calls == [], calls
+    assert next(t for t in actual if t["entity_id"] == "switch.cancelled")["paused_seconds"] > 0
+    history = (await call(hass, "history", response=True))["entries"]
+    assert {item["event"] for item in history} >= {"completed", "cancelled", "skipped"}
+    await call(hass, "resume", {"entity_id": "switch.cancelled"})
+    await call(hass, "cancel", {"entity_id": "switch.cancelled"})
     await call(hass, "cancel", {"entity_id": "switch.future"})
     assert await timers(hass) == []
     registry = config / f"device_timer.{entries[0].entry_id}.json"
-    assert registry.is_file()
+    history_file = config / f"device_timer_history.{entries[0].entry_id}.json"
+    assert registry.is_file() and history_file.is_file()
     await hass.config_entries.async_remove(entries[0].entry_id)
-    assert not registry.exists(), "Removing integration did not delete its registry"
+    assert not registry.exists() and not history_file.exists(), "Removing integration did not delete its data"
     print("Restore passed: cold restart, missed deadline, remaining timer and uninstall", flush=True)
 
 

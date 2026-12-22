@@ -28,3 +28,17 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(TimerError):
                     await JsonStorage(path).load()
                 self.assertEqual(path.read_text(), content)
+
+    async def test_v1_registry_compatibility_and_paused_record(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "timers.json"
+            storage = JsonStorage(path)
+            old = Timer(str(uuid4()), "switch.socket", "turn_off", datetime.now(UTC))
+            await storage.save([old])
+            self.assertNotIn("paused_seconds", path.read_text())
+            self.assertNotIn('"notify"', path.read_text())
+            self.assertEqual(await storage.load(), [old])
+            paused = Timer(str(uuid4()), "switch.socket", "turn_off", datetime.now(UTC),
+                           paused_seconds=30, notify=True)
+            await storage.save([paused])
+            self.assertEqual(await storage.load(), [paused])

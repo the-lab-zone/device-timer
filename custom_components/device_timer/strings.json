@@ -25,11 +25,19 @@
         },
         "duration_seconds": {
           "name": "Duration (seconds)",
-          "description": "Number of seconds."
+          "description": "Supply a duration or an absolute time, never both."
         },
         "replace": {
           "name": "Replace existing timer",
           "description": "Explicitly replace an existing timer."
+        },
+        "execute_at": {
+          "name": "Execution time",
+          "description": "ISO 8601 timestamp with timezone offset, within 7 days."
+        },
+        "notify": {
+          "name": "Notify result",
+          "description": "Local persistent notification on completion, failure or skip."
         }
       }
     },
@@ -60,6 +68,60 @@
     "list": {
       "name": "List timers",
       "description": "Return all active timer records."
+    },
+    "start_many": {
+      "name": "Start multiple timers",
+      "description": "Start independent timers in one atomic batch.",
+      "fields": {
+        "action": {
+          "name": "Action",
+          "description": "Select turn_on or turn_off."
+        },
+        "duration_seconds": {
+          "name": "Duration (seconds)",
+          "description": "Supply a duration or an absolute time, never both."
+        },
+        "replace": {
+          "name": "Replace existing timer",
+          "description": "Explicitly replace an existing timer."
+        },
+        "execute_at": {
+          "name": "Execution time",
+          "description": "ISO 8601 timestamp with timezone offset, within 7 days."
+        },
+        "notify": {
+          "name": "Notify result",
+          "description": "Local persistent notification on completion, failure or skip."
+        },
+        "entity_ids": {
+          "name": "Entities",
+          "description": "Select 1 to 100 distinct lights or switches."
+        }
+      }
+    },
+    "pause": {
+      "name": "Pause timer",
+      "description": "Suspend the countdown and preserve remaining seconds.",
+      "fields": {
+        "entity_id": {
+          "name": "Entity",
+          "description": "Target light or switch."
+        }
+      }
+    },
+    "resume": {
+      "name": "Resume timer",
+      "description": "Resume with the remaining seconds.",
+      "fields": {
+        "entity_id": {
+          "name": "Entity",
+          "description": "Target light or switch."
+        }
+      }
+    },
+    "history": {
+      "name": "Timer history",
+      "description": "Return up to 200 terminal timer outcomes."
     }
   }
 }

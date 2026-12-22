@@ -27,10 +27,25 @@ export function remaining(executeAt: string, now = Date.now()): string {
   const end = Date.parse(executeAt);
   if (!Number.isFinite(end)) return '—';
   const seconds = Math.max(0, Math.ceil((end - now) / 1000));
+  return formatSeconds(seconds);
+}
+
+export function formatSeconds(seconds: number): string {
   const values = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
   return values.map(n => String(n).padStart(2, '0')).join(':');
 }
 
 export function validMinutes(value: number): boolean {
   return Number.isInteger(value) && value >= 1 && value <= MAX_MINUTES;
+}
+
+// A datetime-local input represents the browser's local civil time. The
+// round-trip rejects nonexistent local times (e.g. a DST spring-forward gap).
+export function localDeadline(value: string, now = Date.now()): string | undefined {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return undefined;
+  const date = new Date(value);
+  const ms = date.getTime();
+  if (!Number.isFinite(ms) || ms <= now || ms - now > MAX_MINUTES * 60000) return undefined;
+  const local = new Date(ms - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  return local === value ? date.toISOString() : undefined;
 }

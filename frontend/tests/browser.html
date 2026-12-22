@@ -11,14 +11,24 @@ const wait = async (predicate, stage) => {
 let requestsForDebug = [];
 try {
   window.confirm = () => true;
-  let timers = [], requests = requestsForDebug;
+  let timers = [], history = [], requests = requestsForDebug;
   const hass = {language:'pt-BR', user:{is_admin:true}, states:{'switch.socket':{state:'on',attributes:{friendly_name:'Tomada'}},'light.room':{state:'off',attributes:{friendly_name:'Luz'}},'climate.room':{state:'on',attributes:{}}},
+    areas:{room:{name:'Sala'}}, entities:{'switch.socket':{area_id:'room'},'light.room':{area_id:'room'},'light.excluded':{area_id:'room'}},
     async callWS(message) {
       requests.push(message);
       const data = message.service_data ?? {};
       switch(message.service) {
         case 'list': return {response:{timers:[...timers]}};
-        case 'start': timers = [...timers.filter(t=>t.entity_id!==data.entity_id), {entity_id:data.entity_id, action:data.action, execute_at:new Date(Date.now()+data.duration_seconds*1000).toISOString(), revision:'test'}]; break;
+        case 'start':
+        case 'start_many': {
+          const ids=data.entity_ids??[data.entity_id];
+          const deadline=data.execute_at??new Date(Date.now()+data.duration_seconds*1000).toISOString();
+          timers=[...timers.filter(t=>!ids.includes(t.entity_id)),...ids.map(entity_id=>({entity_id,action:data.action,execute_at:deadline,revision:'test-'+requests.length, ...(data.notify?{notify:true}:{})}))];
+          break;
+        }
+        case 'pause': timers=timers.map(t=>t.entity_id===data.entity_id?{...t,paused_seconds:120}:t); break;
+        case 'resume': timers=timers.map(t=>t.entity_id===data.entity_id?{...t,execute_at:new Date(Date.now()+t.paused_seconds*1000).toISOString(),paused_seconds:undefined}:t); break;
+        case 'history': return {response:{entries:[...history]}};
         case 'extend': timers = timers.map(t => t.entity_id===data.entity_id ? ({...t, execute_at:new Date(Date.parse(t.execute_at)+data.duration_seconds*1000).toISOString()}) : t); break;
         case 'cancel': timers = timers.filter(t=>t.entity_id!==data.entity_id); break;
       }
@@ -224,6 +234,9 @@ try {
   change(editor,'.start-presets','2, 7, 20'); await editor.updateComplete;
   change(editor,'.extension-presets','3, 10'); await editor.updateComplete;
   change(editor,'.card-title','My socket'); await editor.updateComplete;
+  change(editor,'.history-option',false); await editor.updateComplete;
+  change(editor,'.notify-option',true); await editor.updateComplete;
+  check(edited.show_history===false && edited.notify_on_completion===true,'v0.3 options not serialized');
   check(edited.default_minutes===7 && edited.default_action==='turn_on' && edited.title==='My socket' && edited.presets.join(',')==='2,7,20' && edited.extend_presets.join(',')==='3,10','editor values not serialized');
   const previousEditCount=editCount;
   change(editor,'.start-presets','0, 5'); await editor.updateComplete;
@@ -265,6 +278,41 @@ try {
   configurable.hass={...hass,states:{...hass.states,'switch.socket':{state:'unavailable',attributes:{}}}};
   await wait(()=>configurable.shadowRoot.querySelector('.power-toggle').disabled,'unavailable toggle guard');
   configurable.remove(); legacy.remove();
+  // v0.3 batch and area selection must intersect the explicit card scope.
+  timers=[];
+  hass.states['light.excluded']={state:'on',attributes:{friendly_name:'Excluded'}};
+  const batch=mount('device-timer-card',{entities:['switch.socket','light.room'],compact:true});
+  await wait(()=>trigger(batch)&&!trigger(batch).disabled,'batch card ready');
+  await open(batch);
+  batch.shadowRoot.querySelector('.multiple-mode').click(); await batch.updateComplete;
+  check(!batch.shadowRoot.querySelector('input[value="light.excluded"]'),'batch exposed excluded entity');
+  change(batch,'.area-select','room'); await batch.updateComplete;
+  batch.shadowRoot.querySelector('.select-area').click(); await batch.updateComplete;
+  check(batch.selectedMany.length===2 && !batch.selectedMany.includes('light.excluded'),'area selection escaped scope');
+  batch.shadowRoot.querySelector('.absolute-mode').click(); await batch.updateComplete;
+  const local=new Date(Date.now()+300000); const localValue=new Date(local.getTime()-local.getTimezoneOffset()*60000).toISOString().slice(0,16);
+  const time=batch.shadowRoot.querySelector('input[type=datetime-local]');
+  time.value=localValue; time.dispatchEvent(new Event('input')); await batch.updateComplete;
+  change(batch,'.notify-result',true); await batch.updateComplete;
+  submit(batch).click();
+  await wait(()=>!batch.busy && !submit(batch) && batch.shadowRoot.querySelectorAll('.countdown').length===2,'batch absolute start');
+  const batchCall=requests.find(r=>r.service==='start_many');
+  check(batchCall.service_data.entity_ids.length===2 && batchCall.service_data.execute_at===new Date(localValue).toISOString() && !('duration_seconds' in batchCall.service_data) && batchCall.service_data.notify===true,'batch payload invalid');
+  const tileTimer=batch.shadowRoot.querySelector('.timer');
+  tileTimer.querySelector('.pause-resume').click();
+  await wait(()=>!batch.busy && batch.shadowRoot.textContent.includes('Pausado'),'pause');
+  check(batch.shadowRoot.textContent.includes('00:02:00'),'paused countdown not frozen');
+  clickText(batch,'Retomar');
+  await wait(()=>!batch.busy && !batch.shadowRoot.textContent.includes('Pausado'),'resume');
+  history=[{...timers[0],event:'completed',occurred_at:new Date().toISOString()},{entity_id:'light.excluded',event:'cancelled',action:'turn_off',occurred_at:new Date().toISOString()}];
+  batch.shadowRoot.querySelector('.history-toggle').click();
+  await wait(()=>batch.shadowRoot.querySelector('.history-list')?.textContent.includes('Concluído'),'history');
+  check(!batch.shadowRoot.querySelector('.history-list').textContent.includes('Excluded'),'history escaped scope');
+  batch.remove();
+  const empty=mount('device-timer-card',{entities:[],compact:false});
+  await wait(()=>submit(empty)&&empty.ready,'empty scoped card');
+  check(empty.shadowRoot.querySelector('select').options.length===1 && submit(empty).disabled,'empty allowlist cannot manage any entity');
+  empty.remove();
   result.textContent='PASS';
 } catch(error) {result.textContent='FAIL: '+error.message;}
 </script>

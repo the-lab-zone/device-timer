@@ -29,3 +29,12 @@ test('pending request times out and ignores a late acknowledgement', async () =>
   resolve('late');
   assert.equal(await pending, 'late');
 });
+
+test('absolute local date converts to UTC and rejects invalid, past and >7 day times', async () => {
+  const { localDeadline, formatSeconds } = await import('./utils.ts');
+  const now = new Date('2026-12-22T12:00').getTime();
+  assert.equal(localDeadline('2026-12-22T13:00', now), new Date('2026-12-22T13:00').toISOString());
+  for (const value of ['', '2026-12-22T11:00', '2026-12-30T12:00', '2026-02-30T13:00', '2026-12-22T13:00Z'])
+    assert.equal(localDeadline(value, now), undefined);
+  assert.equal(formatSeconds(125), '00:02:05');
+});

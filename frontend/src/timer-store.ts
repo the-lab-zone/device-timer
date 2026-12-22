@@ -1,5 +1,11 @@
-import type { Hass, Timer } from './config.ts';
+import type { Hass, Timer, HistoryEntry } from './config.ts';
 import { ACTION_TIMEOUT_MS, LIST_TIMEOUT_MS, withTimeout } from './utils.ts';
+
+export type Mutation = 'start' | 'start_many' | 'extend' | 'cancel' | 'pause' | 'resume';
+export type MutationData = { entity_id?: string; entity_ids?: string[] } & Record<string, unknown>;
+export function mutationTargets(data: MutationData): string[] {
+  return data.entity_ids ?? (data.entity_id ? [data.entity_id] : []);
+}
 
 export type Snapshot = {
   timers: Timer[]; ready: boolean; error: unknown; now: number; locked: ReadonlySet<string>;
@@ -131,10 +137,18 @@ export class TimerStore {
     } while (!this.disposed && this.queued && reads < 2);
   }
 
-  async mutate(service: 'start' | 'extend' | 'cancel', data: { entity_id: string } & Record<string, unknown>, acknowledged: () => void): Promise<boolean> {
-    if (this.disposed || !this.snapshot.ready || this.locks.has(data.entity_id)) return false;
-    const entity = data.entity_id;
-    this.locks.add(entity);
+  async history(): Promise<HistoryEntry[]> {
+    const result = await withTimeout(this.hass.callWS<{ response: { entries: HistoryEntry[] } }>({
+      type: 'call_service', domain: 'device_timer', service: 'history', return_response: true,
+    }), LIST_TIMEOUT_MS);
+    if (!Array.isArray(result.response.entries)) throw new Error('Invalid timer history');
+    return result.response.entries;
+  }
+
+  async mutate(service: Mutation, data: MutationData, acknowledged: () => void): Promise<boolean> {
+    const entities = mutationTargets(data);
+    if (this.disposed || !this.snapshot.ready || !entities.length || entities.some(entity => this.locks.has(entity))) return false;
+    for (const entity of entities) this.locks.add(entity);
     this.publish({ locked: new Set(this.locks) });
     try {
       await withTimeout(this.hass.callWS({ type: 'call_service', domain: 'device_timer', service, service_data: data }), ACTION_TIMEOUT_MS);
@@ -143,7 +157,7 @@ export class TimerStore {
     } finally {
       // Never replay an uncertain mutation. Read the authoritative list.
       await this.refresh(true);
-      this.locks.delete(entity);
+      for (const entity of entities) this.locks.delete(entity);
       this.publish({ locked: new Set(this.locks) });
     }
   }

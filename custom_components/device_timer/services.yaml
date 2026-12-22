@@ -15,7 +15,6 @@ start:
             - turn_off
             - turn_on
     duration_seconds:
-      required: true
       selector:
         number:
           min: 1
@@ -23,6 +22,49 @@ start:
           step: 1
           mode: box
           unit_of_measurement: s
+    execute_at:
+      selector:
+        text:
+    notify:
+      default: false
+      selector:
+        boolean:
+    replace:
+      default: false
+      selector:
+        boolean:
+start_many:
+  fields:
+    entity_ids:
+      required: true
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: light
+            - domain: switch
+    action:
+      required: true
+      selector:
+        select:
+          options:
+            - turn_off
+            - turn_on
+    duration_seconds:
+      selector:
+        number:
+          min: 1
+          max: 604800
+          step: 1
+          mode: box
+          unit_of_measurement: s
+    execute_at:
+      selector:
+        text:
+    notify:
+      default: false
+      selector:
+        boolean:
     replace:
       default: false
       selector:
@@ -55,3 +97,22 @@ extend:
           mode: box
           unit_of_measurement: s
 list: {}
+pause:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: light
+            - domain: switch
+resume:
+  fields:
+    entity_id:
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: light
+            - domain: switch
+history: {}
