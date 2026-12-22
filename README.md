@@ -30,7 +30,7 @@ An expired timer missed during restart is skipped. The integration does not bloc
 Add a module resource in **Settings > Dashboards > ⋮ > Resources** (advanced mode) or the corresponding YAML resource list:
 
 ```yaml
-url: /device_timer/device-timer-card.js?v=0.1.2
+url: /device_timer/device-timer-card.js?v=0.1.3
 type: module
 ```
 
