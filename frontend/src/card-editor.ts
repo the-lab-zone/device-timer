@@ -5,7 +5,7 @@ import { validMinutes, MAX_MINUTES } from './utils.ts';
 const en = {
   scope: 'Devices', all: 'All lights and switches', list: 'Selected devices', fixed: 'Fixed device',
   entity: 'Device', select: 'Choose a light or switch', title: 'Custom title', compact: 'Compact card',
-  toggle: 'Show power control', minutes: 'Default duration (minutes)', action: 'Default action',
+  history: 'Show history', notify: 'Notify result by default', toggle: 'Show power control', minutes: 'Default duration (minutes)', action: 'Default action',
   on: 'Turn on', off: 'Turn off', presets: 'Start presets (minutes)', extend: 'Extension presets (minutes)',
   help: 'Comma-separated numbers. Leave empty to hide preset buttons.',
   invalid: 'Enter up to 8 unique whole numbers from 1 to 10080.',
@@ -17,7 +17,7 @@ const en = {
 const pt: typeof en = {
   scope: 'Dispositivos', all: 'Todas as luzes e interruptores', list: 'Dispositivos selecionados', fixed: 'Dispositivo fixo',
   entity: 'Dispositivo', select: 'Selecione uma luz ou interruptor', title: 'Título personalizado', compact: 'Card compacto',
-  toggle: 'Mostrar controle de energia', minutes: 'Duração padrão (minutos)', action: 'Ação padrão',
+  history: 'Mostrar histórico', notify: 'Notificar resultado por padrão', toggle: 'Mostrar controle de energia', minutes: 'Duração padrão (minutos)', action: 'Ação padrão',
   on: 'Ligar', off: 'Desligar', presets: 'Tempos rápidos (minutos)', extend: 'Tempos de extensão (minutos)',
   help: 'Números separados por vírgula. Deixe vazio para ocultar os botões.',
   invalid: 'Informe até 8 números inteiros, únicos, de 1 a 10080.',
@@ -128,6 +128,8 @@ class DeviceTimerCardEditor extends LitElement {
       }}></label>
       ${!this.isFixed ? html`<label class="check"><input type="checkbox" class="compact-option" .checked=${!!this.config.compact} @change=${(e: Event) => this.emit({ ...this.config, compact: (e.target as HTMLInputElement).checked })}>${t.compact}</label>` : nothing}
       ${scope === 'fixed' ? html`<label class="check"><input type="checkbox" class="toggle-option" .checked=${!!this.config.show_toggle} @change=${(e: Event) => this.emit({ ...this.config, show_toggle: (e.target as HTMLInputElement).checked })}>${t.toggle}</label>` : nothing}
+      <label class="check"><input type="checkbox" class="history-option" .checked=${this.config.show_history ?? scope !== 'fixed'} @change=${(e: Event) => this.emit({ ...this.config, show_history: (e.target as HTMLInputElement).checked })}>${t.history}</label>
+      <label class="check"><input type="checkbox" class="notify-option" .checked=${!!this.config.notify_on_completion} @change=${(e: Event) => this.emit({ ...this.config, notify_on_completion: (e.target as HTMLInputElement).checked })}>${t.notify}</label>
       <div class="fields">
         <label>${t.action}<select class="default-action" @change=${(e: Event) => this.emit({ ...this.config, default_action: (e.target as HTMLSelectElement).value as Config['default_action'] })}>
           <option value="turn_off" ?selected=${(this.config.default_action ?? DEFAULT_ACTION) === 'turn_off'}>${t.off}</option><option value="turn_on" ?selected=${this.config.default_action === 'turn_on'}>${t.on}</option>

@@ -11,6 +11,18 @@
     },
     "list": {
       "service": "mdi:timer-outline"
+    },
+    "start_many": {
+      "service": "mdi:timer-play-outline"
+    },
+    "pause": {
+      "service": "mdi:timer-pause-outline"
+    },
+    "resume": {
+      "service": "mdi:timer-play-outline"
+    },
+    "history": {
+      "service": "mdi:history"
     }
   }
 }

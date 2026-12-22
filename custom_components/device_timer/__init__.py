@@ -35,6 +35,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    from .integration import registry_path
+    from .integration import history_path, registry_path
 
     await hass.async_add_executor_job(registry_path(hass, entry).unlink, True)
+    await hass.async_add_executor_job(history_path(hass, entry).unlink, True)

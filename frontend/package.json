@@ -1,6 +1,6 @@
 {
   "name": "device-timer-frontend",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Device Timer Lovelace card",
   "scripts": {
     "check": "tsc --noEmit",

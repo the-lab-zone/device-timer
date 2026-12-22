@@ -40,22 +40,27 @@ class JsonStorage:
         return [Timer.from_json(item) for item in data["timers"]]
 
     def _save(self, timers: list[Timer]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        fd, temporary = tempfile.mkstemp(prefix=".device_timer-", dir=self._path.parent)
+        write_json(self._path, {"version": 1, "timers": [timer.to_json() for timer in timers]})
+
+
+def write_json(path: Path, data: dict) -> None:
+    """Atomically replace a versioned JSON file and confirm its durability."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".device_timer-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump(data, file)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    # Persist the directory entry on Linux. Failure is visible to the caller.
+    try:
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as file:
-                json.dump({"version": 1, "timers": [timer.to_json() for timer in timers]}, file)
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(temporary, self._path)
+            os.fsync(directory)
         finally:
-            Path(temporary).unlink(missing_ok=True)
-        # Persist the directory entry on Linux. Failure is visible to the caller.
-        try:
-            directory = os.open(self._path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
-        except OSError as exc:
-            raise RegistryUncertain("Cannot confirm registry durability; reload the integration") from exc
+            os.close(directory)
+    except OSError as exc:
+        raise RegistryUncertain("Cannot confirm registry durability; reload the integration") from exc

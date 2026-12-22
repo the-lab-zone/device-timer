@@ -25,11 +25,19 @@
         },
         "duration_seconds": {
           "name": "Duração (segundos)",
-          "description": "Número de segundos."
+          "description": "Informe a duração ou o horário, nunca ambos."
         },
         "replace": {
           "name": "Substituir timer existente",
           "description": "Substitua explicitamente um timer existente."
+        },
+        "execute_at": {
+          "name": "Horário de execução",
+          "description": "Data/hora ISO 8601 com fuso horário, nos próximos 7 dias."
+        },
+        "notify": {
+          "name": "Notificar resultado",
+          "description": "Notificação persistente local ao concluir, falhar ou ignorar."
         }
       }
     },
@@ -60,6 +68,60 @@
     "list": {
       "name": "Listar timers",
       "description": "Retorne todos os timers ativos."
+    },
+    "start_many": {
+      "name": "Iniciar vários timers",
+      "description": "Crie timers independentes em um lote atômico.",
+      "fields": {
+        "action": {
+          "name": "Ação",
+          "description": "Selecione turn_on ou turn_off."
+        },
+        "duration_seconds": {
+          "name": "Duração (segundos)",
+          "description": "Informe a duração ou o horário, nunca ambos."
+        },
+        "replace": {
+          "name": "Substituir timer existente",
+          "description": "Substitua explicitamente um timer existente."
+        },
+        "execute_at": {
+          "name": "Horário de execução",
+          "description": "Data/hora ISO 8601 com fuso horário, nos próximos 7 dias."
+        },
+        "notify": {
+          "name": "Notificar resultado",
+          "description": "Notificação persistente local ao concluir, falhar ou ignorar."
+        },
+        "entity_ids": {
+          "name": "Entidades",
+          "description": "Selecione de 1 a 100 luzes ou interruptores distintos."
+        }
+      }
+    },
+    "pause": {
+      "name": "Pausar timer",
+      "description": "Suspenda a contagem e preserve o tempo restante.",
+      "fields": {
+        "entity_id": {
+          "name": "Entidade",
+          "description": "Luz ou interruptor de destino."
+        }
+      }
+    },
+    "resume": {
+      "name": "Retomar timer",
+      "description": "Retome a contagem com o tempo restante.",
+      "fields": {
+        "entity_id": {
+          "name": "Entidade",
+          "description": "Luz ou interruptor de destino."
+        }
+      }
+    },
+    "history": {
+      "name": "Histórico de timers",
+      "description": "Retorne até 200 resultados de timers."
     }
   }
 }
