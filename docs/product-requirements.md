@@ -21,6 +21,14 @@ A Home Assistant user can schedule a one-shot on/off action for an existing ligh
 | R11 | Authorization | User-initiated management is admin-only in the MVP. Scheduled actions recheck the originating admin and target. Trusted system automations may call the actions without a user context. |
 | R12 | Failure safety | Reject invalid targets, actions, durations and malformed registry data. Do not replay actions or silently claim a successful physical state change. |
 
+## v0.2.0 — Card usability
+
+- Both cards appear in the card picker and provide a visual configuration editor. Existing YAML options retain their meaning.
+- Optional power control for a fixed entity invokes the ordinary HA device action only. It must not modify the timer or interfere with other automations.
+- Configurable initial action, initial duration, start presets and extension presets, with bounded integer validation.
+- Share timer queries, event subscription and clock per authenticated frontend connection. Release the shared state when the last card disconnects.
+- No installation-specific entity IDs or critical-device classifications in the integration.
+
 ## Product rules
 
 - Scheduled actions do not hold or override a device state. Manual and automated changes do not cancel a timer or prevent it from executing.
@@ -31,8 +39,8 @@ A Home Assistant user can schedule a one-shot on/off action for an existing ligh
 
 ## Out of scope
 
-Timed overrides, pause/resume, recurrence, absolute-time input, durable execution history, arbitrary services, groups/areas, voice integration, non-admin UI, and production deployment. These need separate decisions.
+Pause/resume, recurrence, absolute-time input, durable execution history, arbitrary timer services, groups/areas, voice integration, and non-admin UI remain outside the MVP. Timers do not override manual control or other automations. Installation-specific critical-device policies remain outside this generic integration.
 
 ## Open decisions
 
-Validate the target Home Assistant release in an isolated instance. Before a stable release, review whether households need non-admin management with per-entity permissions, optional missed-deadline recovery, and configurable manual-change cancellation.
+Validate the target Home Assistant release in an isolated instance. Before a stable release, review whether households need non-admin management with per-entity permissions and any optional missed-deadline recovery. Keep manual and automated state changes independent of timers.

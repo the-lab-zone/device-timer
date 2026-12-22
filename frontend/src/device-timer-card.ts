@@ -1,20 +1,9 @@
 import { LitElement, css, html, nothing } from 'lit';
-import { isDevice, remaining, validMinutes, MAX_MINUTES, LIST_TIMEOUT_MS, ACTION_TIMEOUT_MS, RequestTimeout, withTimeout } from './utils.ts';
+import { isDevice, remaining, validMinutes, MAX_MINUTES, ACTION_TIMEOUT_MS, RequestTimeout, withTimeout } from './utils.ts';
+import { allowed, deviceIds, validateConfig, DEFAULT_MINUTES, DEFAULT_ACTION, DEFAULT_PRESETS, DEFAULT_EXTEND_PRESETS, type Hass, type Config, type Timer } from './config.ts';
+import { getTimerStore, sessionKey, sessionUser, type Snapshot, type TimerStore } from './timer-store.ts';
+import './card-editor.ts';
 
-type State = { state: string; attributes: { friendly_name?: string } };
-type TimerEvent = { data: { entity_id: string } };
-type TimerConnection = {
-  subscribeEvents<T>(callback: (event: T) => void, eventType: string): Promise<() => Promise<void>>;
-};
-type Hass = {
-  states: Record<string, State>;
-  language: string;
-  user?: { is_admin: boolean };
-  connection?: TimerConnection;
-  callWS<T>(message: Record<string, unknown>): Promise<T>;
-};
-type Timer = { entity_id: string; action: 'turn_on' | 'turn_off'; execute_at: string; revision: string };
-type Config = { type?: string; entity?: string; entities?: string[]; title?: string; compact?: boolean };
 const en = {
   title: 'Device timers', entity: 'Device', select: 'Choose a light or switch', action: 'Action',
   on: 'Turn on', off: 'Turn off', minutes: 'Minutes', start: 'Start timer', replace: 'Replace timer',
@@ -25,6 +14,7 @@ const en = {
   invalid: 'Choose an available device and a duration from 1 to 10080 minutes.',
   newTimer: 'New timer', close: 'Close', stateOn: 'On', stateOff: 'Off', unavailable: 'Unavailable',
   turnOnIn: 'Turn on in', turnOffIn: 'Turn off in',
+  powerError: 'Device action failed.', powerUncertain: 'No confirmation received. Check the device state before trying again.',
   timeout: 'Request timed out.', uncertain: 'No action confirmation received. Check active timers before trying again.',
 };
 const pt: typeof en = {
@@ -37,13 +27,15 @@ const pt: typeof en = {
   invalid: 'Selecione um dispositivo disponível e uma duração de 1 a 10080 minutos.',
   newTimer: 'Novo timer', close: 'Fechar', stateOn: 'Ligado', stateOff: 'Desligado', unavailable: 'Indisponível',
   turnOnIn: 'Ligar em', turnOffIn: 'Desligar em',
+  powerError: 'A ação do dispositivo falhou.', powerUncertain: 'Não foi recebida confirmação. Confira o estado do dispositivo antes de tentar novamente.',
   timeout: 'A solicitação excedeu o tempo limite.', uncertain: 'Não foi recebida confirmação da ação. Confira os timers ativos antes de tentar novamente.',
 };
 
 class DeviceTimerCard extends LitElement {
   static properties = { hass: { attribute: false }, config: { state: true }, selected: { state: true },
     action: { state: true }, minutes: { state: true }, timers: { state: true }, busy: { state: true },
-    loadError: { state: true }, actionError: { state: true }, ready: { state: true }, now: { state: true }, editorOpen: { state: true } };
+    loadError: { state: true }, actionError: { state: true }, ready: { state: true }, now: { state: true }, editorOpen: { state: true },
+    locked: { state: true }, toggleBusy: { state: true }, toggleError: { state: true } };
   declare hass?: Hass;
   declare config: Config;
   declare selected: string;
@@ -56,18 +48,21 @@ class DeviceTimerCard extends LitElement {
   declare ready: boolean;
   declare now: number;
   declare editorOpen: boolean;
-  private clock?: ReturnType<typeof setInterval>;
-  private poll?: ReturnType<typeof setInterval>;
-  private request = 0;
-  private loadedUser?: boolean;
-  private loadedConnection?: TimerConnection;
-  private subscription = 0;
-  private unsubscribe?: () => Promise<void>;
+  declare locked: ReadonlySet<string>;
+  declare toggleBusy: boolean;
+  declare toggleError: string;
+  private store?: TimerStore;
+  private detachStore?: () => void;
+  private loadedKey?: object;
+  private loadedUser?: string;
+  private configured = false;
+  private toggleGeneration = 0;
   private pendingStart?: { entity: string; action: Timer['action']; previousRevision?: string };
 
   constructor() {
-    super(); this.config = {}; this.selected = ''; this.action = 'turn_off'; this.minutes = 30;
+    super(); this.config = {}; this.selected = ''; this.action = DEFAULT_ACTION; this.minutes = DEFAULT_MINUTES;
     this.timers = []; this.busy = false; this.loadError = ''; this.actionError = ''; this.ready = false; this.now = Date.now(); this.editorOpen = false;
+    this.locked = new Set(); this.toggleBusy = false; this.toggleError = '';
   }
   static styles = css`
     :host { display: block; color: var(--primary-text-color); }
@@ -105,100 +100,139 @@ class DeviceTimerCard extends LitElement {
     .compact .editor-controls button.primary { flex: 1; }
     .compact .refresh-icon { min-width: 40px; }
     .compact .refresh-icon ha-icon { --mdc-icon-size: 20px; }
+    .power-toggle { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; min-width: 44px; min-height: 44px; }
+    .power-toggle[aria-pressed="true"] { color: var(--state-active-color, var(--primary-color)); border-color: currentColor; }
+    .power-toggle ha-icon { --mdc-icon-size: 24px; }
+    .card-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   `;
+  static getConfigElement() { return document.createElement('device-timer-card-editor'); }
+  static getStubConfig(_hass?: Hass, _entities: string[] = [], _fallback: string[] = []): Config { return { compact: true }; }
   setConfig(config: Config) {
-    if (config.entity !== undefined && (typeof config.entity !== 'string' || !isDevice(config.entity))) throw new Error('entity must be a light or switch');
-    if (config.entities && (!Array.isArray(config.entities) || config.entities.some(e => typeof e !== 'string' || !isDevice(e)))) throw new Error('entities must contain light or switch IDs');
-    this.config = { ...config }; this.selected = config.entity ?? ''; this.editorOpen = false;
+    const next = validateConfig(config);
+    const previous = this.config;
+    const scopeChanged = !this.configured || previous.entity !== next.entity ||
+      JSON.stringify(previous.entities) !== JSON.stringify(next.entities);
+    if (scopeChanged) {
+      this.selected = next.entity ?? '';
+      this.editorOpen = false;
+      this.toggleGeneration++;
+      this.toggleBusy = false; this.toggleError = '';
+    } else if (!allowed(next, this.selected)) {
+      this.selected = next.entity ?? '';
+    }
+    if (scopeChanged || previous.default_minutes !== next.default_minutes) this.minutes = next.default_minutes ?? DEFAULT_MINUTES;
+    if (scopeChanged || previous.default_action !== next.default_action) this.action = next.default_action ?? DEFAULT_ACTION;
+    this.config = next; this.configured = true;
   }
   getCardSize() { return this.config.compact ? 2 : 5; }
   connectedCallback() {
     super.connectedCallback();
-    this.clock = setInterval(() => { this.now = Date.now(); }, 1000);
-    // Reads must continue, even while a mutation acknowledgement is pending.
-    this.poll = setInterval(() => { void this.refresh(); }, 10000);
     this.syncConnection();
   }
   disconnectedCallback() {
-    clearInterval(this.clock); clearInterval(this.poll); this.request++; this.loadedUser = undefined;
-    this.loadedConnection = undefined; this.stopListening();
+    this.releaseStore();
     super.disconnectedCallback();
   }
   protected updated() { this.syncConnection(); }
+  private releaseStore() {
+    this.detachStore?.(); this.detachStore = undefined; this.store = undefined;
+    this.loadedKey = undefined; this.loadedUser = undefined;
+    this.timers = []; this.ready = false; this.loadError = ''; this.actionError = '';
+    this.locked = new Set(); this.busy = false; this.pendingStart = undefined;
+    this.toggleGeneration++; this.toggleBusy = false; this.toggleError = '';
+  }
   private syncConnection() {
     if (!this.isConnected) return;
-    const admin = this.hass?.user?.is_admin;
-    const connection = this.hass?.connection;
-    if (admin === this.loadedUser && connection === this.loadedConnection) return;
-    this.stopListening(); this.request++;
-    this.loadedUser = admin; this.loadedConnection = connection;
-    this.timers = []; this.ready = false;
-    if (!admin) return;
-    if (connection) this.listen(connection);
-    void this.refresh();
-  }
-  private listen(connection: TimerConnection) {
-    const subscription = ++this.subscription;
-    // Events are invalidation hints. Always read authoritative server state;
-    // the 10-second poll remains a fallback for lost events or subscriptions.
-    void connection.subscribeEvents<TimerEvent>(event => {
-      if (subscription === this.subscription && this.isConnected && this.hass?.user?.is_admin &&
-          this.allowed(event.data.entity_id)) void this.refresh();
-    }, 'device_timer_event').then(unsubscribe => {
-      if (subscription !== this.subscription) void unsubscribe().catch(() => {});
-      else this.unsubscribe = unsubscribe;
-    }).catch(() => { /* Polling works if the subscription is unavailable. */ });
-  }
-  private stopListening() {
-    this.subscription++;
-    if (this.unsubscribe) void this.unsubscribe().catch(() => {});
-    this.unsubscribe = undefined;
-  }
-  private get t() { return this.hass?.language.toLowerCase().startsWith('pt') ? pt : en; }
-  private async refresh() {
-    if (!this.hass?.user?.is_admin || !this.isConnected) return;
-    const seq = ++this.request;
-    try {
-      const result = await withTimeout(this.hass.callWS<{ response: { timers: Timer[] } }>({ type: 'call_service', domain: 'device_timer', service: 'list', return_response: true }), LIST_TIMEOUT_MS);
-      if (seq !== this.request) return;
-      this.timers = result.response.timers; this.loadError = ''; this.ready = true;
-      // Collapse a pending start when an authoritative read sees a new timer.
-      // This does not acknowledge our mutation: an independent actor may have
-      // created it. A missing action response still gets an uncertainty error.
-      const pending = this.pendingStart;
-      if (pending && this.timers.some(timer => timer.entity_id === pending.entity &&
-          timer.action === pending.action && timer.revision !== pending.previousRevision)) this.editorOpen = false;
-    } catch (err) {
-      if (seq !== this.request) return;
-      this.loadError = `${this.t.failed} ${err instanceof RequestTimeout ? this.t.timeout : this.describe(err)}`; this.ready = false;
+    const hass = this.hass;
+    if (!hass?.user?.is_admin) { if (this.store) this.releaseStore(); return; }
+    const key = sessionKey(hass);
+    const user = sessionUser(hass);
+    if (this.store && this.loadedKey === key && this.loadedUser === user) {
+      this.store.updateHass(hass);
+      return;
     }
+    this.releaseStore();
+    this.loadedKey = key; this.loadedUser = user;
+    this.store = getTimerStore(hass);
+    this.detachStore = this.store.attach(snapshot => this.receive(snapshot));
   }
+  private receive(snapshot: Snapshot) {
+    this.timers = snapshot.timers; this.ready = snapshot.ready; this.now = snapshot.now;
+    this.locked = snapshot.locked;
+    const error = snapshot.error;
+    this.loadError = error ? `${this.t.failed} ${error instanceof RequestTimeout ? this.t.timeout : this.describe(error)}` : '';
+    // A newly revised authoritative timer closes the pending editor even before
+    // the mutation response. It does not establish which actor created it.
+    const pending = this.pendingStart;
+    if (pending && this.timers.some(timer => timer.entity_id === pending.entity &&
+        timer.action === pending.action && timer.revision !== pending.previousRevision)) this.editorOpen = false;
+  }
+  private get t() { return this.hass?.language?.toLowerCase().startsWith('pt') ? pt : en; }
+  private refresh() { return this.store?.refresh() ?? Promise.resolve(); }
   private describe(error: unknown) { return error && typeof error === 'object' && 'message' in error ? String(error.message) : ''; }
-  private async mutate(service: string, data: Record<string, unknown>) {
-    if (!this.hass?.user?.is_admin || this.busy || !this.ready) return false;
-    this.busy = true; this.actionError = ''; this.request++;
+  private async mutate(service: 'start' | 'extend' | 'cancel', data: { entity_id: string } & Record<string, unknown>) {
+    const store = this.store;
+    if (!this.hass?.user?.is_admin || !store || this.busy || !this.ready || this.locked.has(data.entity_id) || !this.allowed(data.entity_id)) return false;
+    this.busy = true; this.actionError = '';
     try {
-      await withTimeout(this.hass.callWS({ type: 'call_service', domain: 'device_timer', service, service_data: data }), ACTION_TIMEOUT_MS);
-      if (service === 'start') this.editorOpen = false;
-      return true;
+      return await store.mutate(service, data, () => {
+        if (this.store === store && service === 'start') this.editorOpen = false;
+      });
+    } catch (err) {
+      if (this.store === store) this.actionError = err instanceof RequestTimeout ? this.t.uncertain : `${this.t.error} ${this.describe(err)}`;
+      return false;
+    } finally {
+      if (this.store === store) this.busy = false;
     }
-    catch (err) { this.actionError = err instanceof RequestTimeout ? this.t.uncertain : `${this.t.error} ${this.describe(err)}`; return false; }
-    finally { await this.refresh(); this.busy = false; }
   }
-  private allowed(entity: string) { return isDevice(entity) && (!this.config.entity || entity === this.config.entity) && (!this.config.entities || this.config.entities.includes(entity)); }
+  private allowed(entity: string) { return allowed(this.config, entity); }
+  private get canToggle() {
+    const entity = this.config.entity;
+    const state = entity && this.hass?.states[entity]?.state;
+    return !!(this.hass?.user?.is_admin && this.config.show_toggle && entity && this.allowed(entity) &&
+      (state === 'on' || state === 'off') && !this.toggleBusy);
+  }
+  private async toggleDevice() {
+    const hass = this.hass;
+    const entity = this.config.entity;
+    if (!hass || !entity || !this.canToggle) return;
+    const generation = ++this.toggleGeneration;
+    this.toggleBusy = true; this.toggleError = '';
+    const action = hass.states[entity].state === 'on' ? 'turn_off' : 'turn_on';
+    try {
+      // This is a separate, explicitly requested device action. It must not
+      // change the timer registry or bypass normal HA device authorization.
+      await withTimeout(hass.callWS({ type: 'call_service', domain: entity.split('.')[0], service: action,
+        service_data: { entity_id: entity } }), ACTION_TIMEOUT_MS);
+    } catch (error) {
+      if (generation === this.toggleGeneration) this.toggleError = error instanceof RequestTimeout ? this.t.powerUncertain : `${this.t.powerError} ${this.describe(error)}`;
+    } finally {
+      if (generation === this.toggleGeneration) this.toggleBusy = false;
+    }
+  }
+  private renderToggle() {
+    if (!this.config.show_toggle || !this.config.entity) return nothing;
+    const on = this.hass?.states[this.config.entity]?.state === 'on';
+    const label = on ? this.t.off : this.t.on;
+    return html`<button class="power-toggle" type="button" aria-label=${label} title=${label}
+      aria-pressed=${on ? 'true' : 'false'} ?disabled=${!this.canToggle} @click=${this.toggleDevice}>
+      <ha-icon aria-hidden="true" icon="mdi:power"></ha-icon>
+    </button>`;
+  }
   private name(entity: string) { return this.hass?.states[entity]?.attributes.friendly_name || entity; }
   private available(entity: string) { const state = this.hass?.states[entity]?.state; return Boolean(state && state !== 'unavailable' && state !== 'unknown'); }
   private async start(event: Event) {
     event.preventDefault();
-    if (this.busy || !this.ready) return;
+    if (this.busy || !this.ready || this.locked.has(this.selected)) return;
     const entity = this.selected;
     if (!this.allowed(entity) || !this.available(entity) || !validMinutes(this.minutes)) { this.actionError = this.t.invalid; return; }
     const existing = this.timers.find(timer => timer.entity_id === entity);
     const replace = !!existing;
     if (replace && !window.confirm(this.t.replaceConfirm)) return;
-    this.pendingStart = { entity, action: this.action, previousRevision: existing?.revision };
+    const pending = { entity, action: this.action, previousRevision: existing?.revision };
+    this.pendingStart = pending;
     try { await this.mutate('start', { entity_id: entity, action: this.action, duration_seconds: this.minutes * 60, replace }); }
-    finally { this.pendingStart = undefined; }
+    finally { if (this.pendingStart === pending) this.pendingStart = undefined; }
   }
   private async cancel(timer: Timer) {
     if (window.confirm(this.t.cancelConfirm)) await this.mutate('cancel', { entity_id: timer.entity_id });
@@ -213,12 +247,12 @@ class DeviceTimerCard extends LitElement {
     const replacing = timers.some(timer => timer.entity_id === this.selected);
     return html`<form @submit=${this.start}>
       ${this.config.entity ? nothing : html`<label>${t.entity}<select .value=${this.selected} @change=${(e: Event) => { this.selected = (e.target as HTMLSelectElement).value; }} ?disabled=${disabled}><option value="">${t.select}</option>${devices.map(e => html`<option value=${e}>${this.name(e)} (${e})</option>`)}</select></label>`}
-      <div class="fields"><label>${t.action}<select .value=${this.action} @change=${(e: Event) => { this.action = (e.target as HTMLSelectElement).value as Timer['action']; }} ?disabled=${disabled}><option value="turn_off">${t.off}</option><option value="turn_on">${t.on}</option></select></label>
+      <div class="fields"><label>${t.action}<select .value=${this.action} @change=${(e: Event) => { this.action = (e.target as HTMLSelectElement).value as Timer['action']; }} ?disabled=${disabled}><option value="turn_off" ?selected=${this.action === 'turn_off'}>${t.off}</option><option value="turn_on" ?selected=${this.action === 'turn_on'}>${t.on}</option></select></label>
         <label>${t.minutes}<input type="number" min="1" max=${MAX_MINUTES} step="1" .value=${String(this.minutes)} @input=${(e: Event) => { this.minutes = Number((e.target as HTMLInputElement).value); }} ?disabled=${disabled} required></label></div>
-      <div class=${this.config.compact ? 'presets' : 'actions'}>${[5, 15, 30, 60].map(m => html`<button type="button" aria-pressed=${this.minutes === m ? 'true' : 'false'} @click=${() => { this.minutes = m; }} ?disabled=${disabled}>${m} min</button>`)}</div>
+      <div class=${this.config.compact ? 'presets' : 'actions'}>${(this.config.presets ?? DEFAULT_PRESETS).map(m => html`<button type="button" aria-pressed=${this.minutes === m ? 'true' : 'false'} @click=${() => { this.minutes = m; }} ?disabled=${disabled}>${m} min</button>`)}</div>
       <div class="editor-controls">
         ${this.config.compact ? html`<button type="button" @click=${() => { this.editorOpen = false; }} ?disabled=${this.busy}>${t.close}</button>` : nothing}
-        <button class="primary" type="submit" ?disabled=${disabled || !this.selected || !this.available(this.selected) || !validMinutes(this.minutes)}>${replacing ? t.replace : t.start}</button>
+        <button class="primary" type="submit" ?disabled=${disabled || this.locked.has(this.selected) || !this.selected || !this.available(this.selected) || !validMinutes(this.minutes)}>${replacing ? t.replace : t.start}</button>
       </div>
     </form>`;
   }
@@ -234,7 +268,7 @@ class DeviceTimerCard extends LitElement {
           ${compact && this.config.entity ? nothing : html`<strong>${this.name(timer.entity_id)}</strong>`}
           <div class="secondary">${compact ? (timer.action === 'turn_on' ? t.turnOnIn : t.turnOffIn) : (timer.action === 'turn_on' ? t.on : t.off)}${compact ? '' : ' · ' + new Date(timer.execute_at).toLocaleString(this.hass?.language)}</div>
         </div><span class="countdown">${remaining(timer.execute_at, this.now)}</span></div>
-        <div class="actions"><button ?disabled=${disabled || Date.parse(timer.execute_at) <= this.now} @click=${() => this.mutate('extend', { entity_id: timer.entity_id, duration_seconds: 300 })}>+5 min</button><button ?disabled=${disabled || Date.parse(timer.execute_at) <= this.now} @click=${() => this.mutate('extend', { entity_id: timer.entity_id, duration_seconds: 900 })}>+15 min</button><button class="danger" ?disabled=${disabled} @click=${() => this.cancel(timer)}>${t.cancel}</button></div>
+        <div class="actions">${(this.config.extend_presets ?? DEFAULT_EXTEND_PRESETS).map(m => html`<button type="button" ?disabled=${disabled || this.locked.has(timer.entity_id) || Date.parse(timer.execute_at) <= this.now} @click=${() => this.mutate('extend', { entity_id: timer.entity_id, duration_seconds: m * 60 })}>+${m} min</button>`)}<button class="danger" ?disabled=${disabled || this.locked.has(timer.entity_id)} @click=${() => this.cancel(timer)}>${t.cancel}</button></div>
         ${Date.parse(timer.execute_at) <= this.now ? html`<span class="secondary">${t.expired}</span>` : nothing}
       </div>`)}
     </section>`;
@@ -243,7 +277,8 @@ class DeviceTimerCard extends LitElement {
     const t = this.t;
     if (!this.hass) return nothing;
     if (!this.hass.user?.is_admin) return html`<ha-card><p>${t.admin}</p></ha-card>`;
-    const devices = Object.keys(this.hass.states).filter(e => this.allowed(e) && this.available(e)).sort((a, b) => this.name(a).localeCompare(this.name(b)));
+    const devices = this.config.entity || (this.config.compact && !this.editorOpen) ? [] :
+      Object.keys(this.hass.states).filter(e => this.allowed(e) && this.available(e)).sort((a, b) => this.name(a).localeCompare(this.name(b)));
     const timers = this.timers.filter(timer => this.allowed(timer.entity_id));
     const disabled = this.busy || !this.ready;
     const title = this.config.title ?? (this.config.entity ? this.name(this.config.entity) : t.title);
@@ -253,11 +288,12 @@ class DeviceTimerCard extends LitElement {
       ${compact ? html`<header>
         <div class="compact-heading"><ha-icon aria-hidden="true" class=${this.status === t.stateOn ? 'on' : ''} icon=${this.config.entity?.startsWith('light.') ? 'mdi:lightbulb-outline' : this.config.entity ? 'mdi:power-socket' : 'mdi:timer-outline'}></ha-icon>
           <div><h2>${title}</h2>${this.config.entity ? html`<div class="secondary">${this.status}</div>` : nothing}</div></div>
-        <button class="timer-trigger" type="button" aria-label=${trigger} title=${trigger} aria-expanded=${this.editorOpen ? 'true' : 'false'} @click=${() => { this.editorOpen = !this.editorOpen; }} ?disabled=${disabled || (!!this.config.entity && !this.available(this.config.entity))}><ha-icon aria-hidden="true" icon="mdi:timer-outline"></ha-icon>${this.config.entity ? nothing : trigger}</button>
-        ${!this.config.entity || this.loadError ? html`<button class="refresh-icon" type="button" aria-label=${t.refresh} title=${t.refresh} @click=${() => this.refresh()} ?disabled=${this.busy}><ha-icon aria-hidden="true" icon="mdi:refresh"></ha-icon></button>` : nothing}
-      </header>` : html`<header><h2>${title}</h2><button @click=${() => this.refresh()} ?disabled=${this.busy}>${t.refresh}</button></header>`}
+        <div class="card-controls">${this.renderToggle()}<button class="timer-trigger" type="button" aria-label=${trigger} title=${trigger} aria-expanded=${this.editorOpen ? 'true' : 'false'} @click=${() => { this.editorOpen = !this.editorOpen; }} ?disabled=${disabled || (!!this.config.entity && (!this.available(this.config.entity) || this.locked.has(this.config.entity)))}><ha-icon aria-hidden="true" icon="mdi:timer-outline"></ha-icon>${this.config.entity ? nothing : trigger}</button>
+        ${!this.config.entity || this.loadError ? html`<button class="refresh-icon" type="button" aria-label=${t.refresh} title=${t.refresh} @click=${() => this.refresh()} ?disabled=${this.busy}><ha-icon aria-hidden="true" icon="mdi:refresh"></ha-icon></button>` : nothing}</div>
+      </header>` : html`<header><h2>${title}</h2><div class="card-controls">${this.renderToggle()}<button @click=${() => this.refresh()} ?disabled=${this.busy}>${t.refresh}</button></div></header>`}
       ${this.loadError ? html`<div class="error" role="alert">${this.loadError}</div>` : !this.ready ? html`<div role="status">${t.loading}</div>` : nothing}
       ${this.actionError ? html`<div class="error" role="alert">${this.actionError}</div>` : nothing}
+      ${this.toggleError ? html`<div class="error" role="alert">${this.toggleError}</div>` : nothing}
       ${compact ? html`${this.renderTimers(timers, disabled)}${this.editorOpen ? this.renderForm(devices, timers, disabled) : nothing}` : html`${this.renderForm(devices, timers, disabled)}${this.renderTimers(timers, disabled)}`}
     </ha-card>`;
   }
@@ -265,11 +301,28 @@ class DeviceTimerCard extends LitElement {
 
 // A fixed-entity tile uses the same manager, authorization and service calls.
 class DeviceTimerEntityCard extends DeviceTimerCard {
-  setConfig(config: Config) {
-    if (typeof config.entity !== 'string' || !isDevice(config.entity)) throw new Error('entity is required and must be a light or switch');
-    super.setConfig({ ...config, compact: true });
+  static getConfigElement() {
+    const editor = document.createElement('device-timer-card-editor') as HTMLElement & { fixed: boolean };
+    editor.fixed = true;
+    return editor;
   }
+  static getStubConfig(hass?: Hass, entities: string[] = [], fallback: string[] = []): Config {
+    return { entity: [...entities, ...fallback].find(isDevice) ?? deviceIds(hass)[0] ?? '', show_toggle: true };
+  }
+  setConfig(config: Config) { super.setConfig(validateConfig(config, true)); }
 }
 
 if (!customElements.get('device-timer-card')) customElements.define('device-timer-card', DeviceTimerCard);
 if (!customElements.get('device-timer-entity-card')) customElements.define('device-timer-entity-card', DeviceTimerEntityCard);
+if (typeof window !== 'undefined') {
+  const root = window as Window & { customCards?: { type: string; name: string; description: string; preview: boolean; documentationURL: string }[] };
+  root.customCards ??= [];
+  for (const card of [
+    { type: 'device-timer-card', name: 'Device Timer', description: 'Manage one-shot timers for your lights and switches.' },
+    { type: 'device-timer-entity-card', name: 'Device Timer Entity', description: 'Device control and one-shot timer for a fixed light or switch.' },
+  ]) {
+    if (!root.customCards.some(entry => entry.type === card.type)) root.customCards.push({
+      ...card, preview: false, documentationURL: 'https://github.com/the-lab-zone/device-timer#dashboard',
+    });
+  }
+}
